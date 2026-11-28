@@ -4,6 +4,7 @@ use crate::auth::{
 };
 use crate::capabilities::build_capability_contract;
 use crate::db::{sha256_hex, CasReplaceOutcome, ForgeDb};
+use crate::patterns::{MetricInput, RecordCandidateInput, RecordReceiptInput};
 use crate::static_files::serve_static_path;
 use crate::upstream::forward_to_upstream;
 use axum::extract::{Query, Request, State};
@@ -1449,6 +1450,311 @@ pub async fn post_cat_extract(
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err((st, msg))) => err_resp(st, json!({ "error": msg })),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e.to_string() })),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PATTERN & OPTIMIZATION LIBRARY (UI-P8A)
+// ---------------------------------------------------------------------------
+
+pub async fn get_patterns(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let actor = match authenticate_request(&headers, &state.studio_token, &state.db) {
+        Ok(a) => a,
+        Err((st, v)) => return err_resp(st, v),
+    };
+    if let Err((st, v)) = require_scope(&actor, AgentScope::Read) {
+        return err_resp(st, v);
+    }
+
+    let domain = query
+        .get("domain")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let status = query
+        .get("status")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let q = query
+        .get("q")
+        .or_else(|| query.get("query"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let id = query
+        .get("id")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let include_superseded = query
+        .get("includeSuperseded")
+        .or_else(|| query.get("include_superseded"))
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+
+    let res = {
+        let guard = state.db.lock().unwrap();
+        guard.search_patterns(
+            domain.as_deref(),
+            status.as_deref(),
+            q.as_deref(),
+            include_superseded,
+            id.as_deref(),
+        )
+    };
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err((st, code, msg)) => err_resp(
+            StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST),
+            json!({ "ok": false, "code": code, "error": msg }),
+        ),
+    }
+}
+
+pub async fn get_patterns_export(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let actor = match authenticate_request(&headers, &state.studio_token, &state.db) {
+        Ok(a) => a,
+        Err((st, v)) => return err_resp(st, v),
+    };
+    if let Err((st, v)) = require_scope(&actor, AgentScope::Read) {
+        return err_resp(st, v);
+    }
+    let res = {
+        let guard = state.db.lock().unwrap();
+        guard.export_patterns_snapshot()
+    };
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": e })),
+    }
+}
+
+pub async fn post_patterns_record(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body_res: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let actor = match authenticate_request(&headers, &state.studio_token, &state.db) {
+        Ok(a) => a,
+        Err((st, v)) => return err_resp(st, v),
+    };
+    if let Err((st, v)) = require_scope(&actor, AgentScope::Write) {
+        return err_resp(st, v);
+    }
+    let Ok(Json(body)) = body_res else {
+        return err_resp(StatusCode::BAD_REQUEST, json!({ "error": "Expected JSON body." }));
+    };
+
+    let str_field = |camel: &str, snake: &str| -> String {
+        body.get(camel)
+            .or_else(|| body.get(snake))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let allowed_globals = body
+        .get("allowedModGlobals")
+        .or_else(|| body.get("allowed_mod_globals"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+
+    let input = RecordCandidateInput {
+        id: str_field("id", "id"),
+        domain: str_field("domain", "domain"),
+        title: str_field("title", "title"),
+        intent_signature: str_field("intentSignature", "intent_signature"),
+        snippet_body: str_field("snippetBody", "snippet_body"),
+        anti_pattern_body: str_field("antiPatternBody", "anti_pattern_body"),
+        rationale: str_field("rationale", "rationale"),
+        provenance: body
+            .get("provenance")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+        created_by: str_field("createdBy", "created_by"),
+        static_clean: body
+            .get("staticClean")
+            .or_else(|| body.get("static_clean"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        mod_id: str_field("modId", "mod_id"),
+        allowed_mod_globals: allowed_globals,
+    };
+
+    let res = {
+        let mut guard = state.db.lock().unwrap();
+        guard.record_pattern_candidate(input, actor.label())
+    };
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err((st, code, msg)) => err_resp(
+            StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST),
+            json!({ "ok": false, "code": code, "error": msg }),
+        ),
+    }
+}
+
+pub async fn post_patterns_receipt(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body_res: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let actor = match authenticate_request(&headers, &state.studio_token, &state.db) {
+        Ok(a) => a,
+        Err((st, v)) => return err_resp(st, v),
+    };
+    if let Err((st, v)) = require_scope(&actor, AgentScope::Write) {
+        return err_resp(st, v);
+    }
+    let Ok(Json(body)) = body_res else {
+        return err_resp(StatusCode::BAD_REQUEST, json!({ "error": "Expected JSON body." }));
+    };
+
+    let str_field = |camel: &str, snake: &str| -> String {
+        body.get(camel)
+            .or_else(|| body.get(snake))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let allowed_globals = body
+        .get("allowedModGlobals")
+        .or_else(|| body.get("allowed_mod_globals"))
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect::<Vec<String>>()
+        })
+        .unwrap_or_default();
+
+    let metrics = body
+        .get("metrics")
+        .and_then(|v| v.as_object())
+        .map(|m| MetricInput {
+            pitfall_count: m
+                .get("pitfallCount")
+                .or_else(|| m.get("pitfall_count"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+            polling_timer_count: m
+                .get("pollingTimerCount")
+                .or_else(|| m.get("polling_timer_count"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0),
+            runtime_cost_ms: m
+                .get("runtimeCostMs")
+                .or_else(|| m.get("runtime_cost_ms"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0),
+        });
+
+    let input = RecordReceiptInput {
+        pattern_id: str_field("patternId", "pattern_id"),
+        mod_id: str_field("modId", "mod_id"),
+        source_hash: str_field("sourceHash", "source_hash"),
+        static_clean: body
+            .get("staticClean")
+            .or_else(|| body.get("static_clean"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        game_session_id: str_field("gameSessionId", "game_session_id"),
+        debug_log_clean: body
+            .get("debugLogClean")
+            .or_else(|| body.get("debug_log_clean"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        portable: body
+            .get("portable")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+        allowed_mod_globals: allowed_globals,
+        metrics,
+    };
+
+    let res = {
+        let mut guard = state.db.lock().unwrap();
+        guard.record_pattern_receipt(input, actor.label())
+    };
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err((st, code, msg)) => err_resp(
+            StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST),
+            json!({ "ok": false, "code": code, "error": msg }),
+        ),
+    }
+}
+
+pub async fn post_patterns_revert(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body_res: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let actor = match authenticate_request(&headers, &state.studio_token, &state.db) {
+        Ok(a) => a,
+        Err((st, v)) => return err_resp(st, v),
+    };
+    if let Err((st, v)) = require_scope(&actor, AgentScope::Write) {
+        return err_resp(st, v);
+    }
+    let Ok(Json(body)) = body_res else {
+        return err_resp(StatusCode::BAD_REQUEST, json!({ "error": "Expected JSON body." }));
+    };
+
+    let pattern_id = body
+        .get("patternId")
+        .or_else(|| body.get("pattern_id"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let reason = body
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let res = {
+        let mut guard = state.db.lock().unwrap();
+        guard.revert_pattern_promotion(&pattern_id, actor.label(), &reason)
+    };
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err((st, code, msg)) => err_resp(
+            StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST),
+            json!({ "ok": false, "code": code, "error": msg }),
+        ),
+    }
+}
+
+pub async fn post_patterns_sync(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body_res: Result<Json<Value>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let actor = match authenticate_request(&headers, &state.studio_token, &state.db) {
+        Ok(a) => a,
+        Err((st, v)) => return err_resp(st, v),
+    };
+    if let Err((st, v)) = require_scope(&actor, AgentScope::Write) {
+        return err_resp(st, v);
+    }
+    let Ok(Json(body)) = body_res else {
+        return err_resp(StatusCode::BAD_REQUEST, json!({ "error": "Expected JSON body." }));
+    };
+    let res = {
+        let mut guard = state.db.lock().unwrap();
+        guard.import_patterns_snapshot(&body, actor.label())
+    };
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err((st, code, msg)) => err_resp(
+            StatusCode::from_u16(st).unwrap_or(StatusCode::BAD_REQUEST),
+            json!({ "ok": false, "code": code, "error": msg }),
+        ),
     }
 }
 

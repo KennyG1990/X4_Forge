@@ -317,6 +317,156 @@ fn capabilities_table() -> &'static [CapabilityDef] {
                 )
             },
         },
+        CapabilityDef {
+            id: "pattern.library.search",
+            version: 1,
+            title: "Search Pattern Library",
+            description: "Query SQLite WAL X4 patterns, revisions, receipts, and metrics.",
+            min_scope: AgentScope::Read,
+            effects: &["read"],
+            method: "GET",
+            path: "/api/agent/patterns",
+            input_location: "query",
+            mcp_id: "search_pattern_library",
+            input_schema: || {
+                schema_obj(
+                    json!({
+                        "id": { "type": "string" },
+                        "domain": { "type": "string", "enum": ["md", "aiscript", "lua", "xmlpatch", "wares", "jobs"] },
+                        "status": { "type": "string", "enum": ["draft", "verified_static", "proven_in_game", "canonical", "superseded"] },
+                        "q": { "type": "string" },
+                        "query": { "type": "string" },
+                        "includeSuperseded": { "type": "boolean" }
+                    }),
+                    &[],
+                )
+            },
+        },
+        CapabilityDef {
+            id: "pattern.library.record",
+            version: 1,
+            title: "Record Pattern Candidate",
+            description: "Create or update a pattern candidate in SQLite WAL with portability scan and revision trail.",
+            min_scope: AgentScope::Write,
+            effects: &["audit-write"],
+            method: "POST",
+            path: "/api/agent/patterns/record",
+            input_location: "body",
+            mcp_id: "record_pattern_candidate",
+            input_schema: || {
+                schema_obj(
+                    json!({
+                        "id": { "type": "string" },
+                        "domain": { "type": "string", "enum": ["md", "aiscript", "lua", "xmlpatch", "wares", "jobs"] },
+                        "title": { "type": "string" },
+                        "intentSignature": { "type": "string" },
+                        "snippetBody": { "type": "string" },
+                        "antiPatternBody": { "type": "string" },
+                        "rationale": { "type": "string" },
+                        "provenance": { "type": "object", "additionalProperties": true },
+                        "createdBy": { "type": "string" },
+                        "staticClean": { "type": "boolean" },
+                        "modId": { "type": "string" },
+                        "allowedModGlobals": { "type": "array", "items": { "type": "string" } }
+                    }),
+                    &["id", "domain", "title", "intentSignature", "snippetBody"],
+                )
+            },
+        },
+        CapabilityDef {
+            id: "pattern.library.receipt",
+            version: 1,
+            title: "Record Pattern Evidence Receipt",
+            description: "Attach validation/runtime evidence receipt and evaluate 3-tier auto-promotion.",
+            min_scope: AgentScope::Write,
+            effects: &["audit-write"],
+            method: "POST",
+            path: "/api/agent/patterns/receipt",
+            input_location: "body",
+            mcp_id: "record_pattern_receipt",
+            input_schema: || {
+                schema_obj(
+                    json!({
+                        "patternId": { "type": "string" },
+                        "modId": { "type": "string" },
+                        "sourceHash": { "type": "string" },
+                        "staticClean": { "type": "boolean" },
+                        "gameSessionId": { "type": "string" },
+                        "debugLogClean": { "type": "boolean" },
+                        "portable": { "type": "boolean" },
+                        "allowedModGlobals": { "type": "array", "items": { "type": "string" } },
+                        "metrics": {
+                            "type": "object",
+                            "properties": {
+                                "pitfallCount": { "type": "integer" },
+                                "pollingTimerCount": { "type": "integer" },
+                                "runtimeCostMs": { "type": "number" }
+                            }
+                        }
+                    }),
+                    &["patternId", "modId", "sourceHash", "staticClean"],
+                )
+            },
+        },
+        CapabilityDef {
+            id: "pattern.library.revert",
+            version: 1,
+            title: "Revert Pattern Promotion",
+            description: "Roll back a pattern's last promotion and restore any superseded canonical incumbent.",
+            min_scope: AgentScope::Write,
+            effects: &["audit-write"],
+            method: "POST",
+            path: "/api/agent/patterns/revert",
+            input_location: "body",
+            mcp_id: "revert_pattern_promotion",
+            input_schema: || {
+                schema_obj(
+                    json!({
+                        "patternId": { "type": "string" },
+                        "reason": { "type": "string" }
+                    }),
+                    &["patternId"],
+                )
+            },
+        },
+        CapabilityDef {
+            id: "pattern.library.export",
+            version: 1,
+            title: "Export Pattern Library Snapshot",
+            description: "Export canonical sorted JSON snapshot for conflict-free Git/team sync.",
+            min_scope: AgentScope::Read,
+            effects: &["read"],
+            method: "GET",
+            path: "/api/agent/patterns/export",
+            input_location: "none",
+            mcp_id: "export_pattern_library",
+            input_schema: || schema_obj(json!({}), &[]),
+        },
+        CapabilityDef {
+            id: "pattern.library.sync",
+            version: 1,
+            title: "Sync Pattern Library Snapshot",
+            description: "Idempotently merge a JSON pattern library snapshot into SQLite WAL.",
+            min_scope: AgentScope::Write,
+            effects: &["audit-write"],
+            method: "POST",
+            path: "/api/agent/patterns/sync",
+            input_location: "body",
+            mcp_id: "sync_pattern_library",
+            input_schema: || {
+                schema_obj(
+                    json!({
+                        "schemaVersion": { "type": "string" },
+                        "exportedAt": { "type": "string" },
+                        "patterns": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+                        "revisions": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+                        "receipts": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+                        "metrics": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+                    }),
+                    &["schemaVersion", "patterns"],
+                )
+            },
+        },
     ];
     DEFS
 }

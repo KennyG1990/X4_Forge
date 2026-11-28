@@ -195,7 +195,7 @@ pub enum CasReplaceOutcome {
 }
 
 pub struct ForgeDb {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 impl ForgeDb {
@@ -276,14 +276,18 @@ impl ForgeDb {
         )
         .map_err(|e| format!("SQLite schema init error: {e}"))?;
 
+        crate::patterns::init_pattern_schema(&conn)?;
+
         conn.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', '1')",
+            "INSERT INTO meta (key, value) VALUES ('schema_version', '2')
+             ON CONFLICT(key) DO UPDATE SET value = '2'",
             [],
         )
         .map_err(|e| format!("SQLite meta write error: {e}"))?;
 
         let db = Self { conn };
         db.ensure_default_workspace()?;
+        db.seed_builtin_patterns()?;
         Ok(db)
     }
 

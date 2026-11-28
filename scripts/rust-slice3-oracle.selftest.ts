@@ -486,7 +486,7 @@ async function verifyPrimaryServeAndMcpProxy(bin: string, scratch: string): Prom
     };
     assert.equal(schemaBody.engine, 'x4forge-rust');
     assert.equal(schemaBody.capability_contract.schemaVersion, 'forge.capability.v1');
-    assert.equal(schemaBody.capability_contract.capabilities.length, 17);
+    assert.equal(schemaBody.capability_contract.capabilities.length, 23);
 
     const refStat = await rawHttpRequest(baseUrl, 'GET', '/api/reference/status');
     assert.equal(refStat.status, 200);
@@ -842,7 +842,173 @@ async function verifyPrimaryServeAndMcpProxy(bin: string, scratch: string): Prom
     assert(toolNames.includes('search_reference_symbols'));
     assert(toolNames.includes('validate_mod'));
     assert(toolNames.includes('inspect_document'));
+    assert(toolNames.includes('search_pattern_library'));
+    assert(toolNames.includes('record_pattern_candidate'));
+    assert(toolNames.includes('record_pattern_receipt'));
+    assert(toolNames.includes('revert_pattern_promotion'));
+    assert(toolNames.includes('export_pattern_library'));
+    assert(toolNames.includes('sync_pattern_library'));
     assert(!toolNames.includes('create_agent_key'));
+
+    // Pattern library negative auth/domain gates over HTTP
+    const patSeeds = await rawHttpRequest(baseUrl, 'GET', '/api/agent/patterns?domain=md', readAuth);
+    assert.equal(patSeeds.status, 200);
+    assert.equal((patSeeds.json as { count: number }).count, 4);
+
+    const patReadDenied = await rawHttpRequest(
+      baseUrl,
+      'POST',
+      '/api/agent/patterns/record',
+      readAuth,
+      {
+        id: 'denied_pat',
+        domain: 'md',
+        title: 'Denied',
+        intentSignature: 'x',
+        snippetBody: '<cue/>',
+      },
+    );
+    assert.equal(patReadDenied.status, 403);
+
+    const patBadDomain = await rawHttpRequest(
+      baseUrl,
+      'POST',
+      '/api/agent/patterns/record',
+      writeAuth,
+      {
+        id: 'bad_dom',
+        domain: 'invalid_domain',
+        title: 'Bad',
+        intentSignature: 'x',
+        snippetBody: '<cue/>',
+      },
+    );
+    assert.equal(patBadDomain.status, 400);
+
+    // Live MCP tools -> search & record pattern candidate into SQLite WAL
+    const mcpPatSearch = await mcp.request('tools/call', {
+      name: 'search_pattern_library',
+      arguments: { domain: 'md', q: 'kill_capture_group' },
+    });
+    assert.equal((mcpPatSearch.result as { isError: boolean }).isError, false);
+    const mcpPatSearchBody = JSON.parse(
+      (mcpPatSearch.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { count: number; patterns: Array<{ id: string }> };
+    assert.equal(mcpPatSearchBody.count, 1);
+    assert.equal(mcpPatSearchBody.patterns[0].id, 'kill_capture_group');
+
+    const mcpPatRecord = await mcp.request('tools/call', {
+      name: 'record_pattern_candidate',
+      arguments: {
+        id: 'mcp_cand_v1',
+        domain: 'md',
+        title: 'MCP event listener v1',
+        intentSignature: 'md.oracle.custom',
+        snippetBody: '<cue name="McpV1"/>',
+        antiPatternBody: 'old_mcp_poll',
+        rationale: 'Initial MCP candidate',
+        staticClean: true,
+      },
+    });
+    assert.equal((mcpPatRecord.result as { isError: boolean }).isError, false);
+    const mcpPatRecBody = JSON.parse(
+      (mcpPatRecord.result as { content: Array<{ text: string }> }).content[0].text,
+    ) as { ok: boolean; pattern: { id: string; status: string } };
+    assert.equal(mcpPatRecBody.ok, true);
+    assert.equal(mcpPatRecBody.pattern.status, 'verified_static');
+
+    // 3-tier promotion, portability block, metric tie refusal, supersede, revert & sync
+    const p1Promo = await rawHttpRequest(baseUrl, 'POST', '/api/agent/patterns/receipt', writeAuth, {
+      patternId: 'mcp_cand_v1',
+      modId: 'oracle_mod',
+      sourceHash: 'sha_v1',
+      staticClean: true,
+      gameSessionId: 'sess_1',
+      debugLogClean: true,
+      portable: true,
+      metrics: { pitfallCount: 1, pollingTimerCount: 1, runtimeCostMs: 4.0 },
+    });
+    assert.equal(p1Promo.status, 200);
+    assert.equal((p1Promo.json as { promotedTo: string }).promotedTo, 'canonical');
+
+    await rawHttpRequest(baseUrl, 'POST', '/api/agent/patterns/record', writeAuth, {
+      id: 'mcp_leaky',
+      domain: 'md',
+      title: 'Leaky MCP candidate',
+      intentSignature: 'md.oracle.custom',
+      snippetBody: '<debug_text text="$AiLive_temp"/>',
+      staticClean: true,
+    });
+    const leakyPromo = await rawHttpRequest(baseUrl, 'POST', '/api/agent/patterns/receipt', writeAuth, {
+      patternId: 'mcp_leaky',
+      modId: 'oracle_mod',
+      sourceHash: 'sha_leak',
+      staticClean: true,
+      gameSessionId: 'sess_leak',
+      debugLogClean: true,
+      portable: true,
+      metrics: { pitfallCount: 0, pollingTimerCount: 0, runtimeCostMs: 0.1 },
+    });
+    assert.equal(leakyPromo.status, 200);
+    assert.equal((leakyPromo.json as { portability: { portable: boolean } }).portability.portable, false);
+    assert.equal((leakyPromo.json as { promotedTo: string }).promotedTo, 'verified_static');
+
+    await rawHttpRequest(baseUrl, 'POST', '/api/agent/patterns/record', writeAuth, {
+      id: 'mcp_cand_v2',
+      domain: 'md',
+      title: 'MCP event listener v2',
+      intentSignature: 'md.oracle.custom',
+      snippetBody: '<cue name="McpV2"/>',
+      staticClean: true,
+    });
+    const tiePromo = await rawHttpRequest(baseUrl, 'POST', '/api/agent/patterns/receipt', writeAuth, {
+      patternId: 'mcp_cand_v2',
+      modId: 'oracle_mod',
+      sourceHash: 'sha_v2_tie',
+      staticClean: true,
+      gameSessionId: 'sess_2',
+      debugLogClean: true,
+      portable: true,
+      metrics: { pitfallCount: 1, pollingTimerCount: 1, runtimeCostMs: 4.0 },
+    });
+    assert.equal(tiePromo.status, 200);
+    assert.equal((tiePromo.json as { promotedTo: string }).promotedTo, 'proven_in_game');
+
+    const winPromo = await rawHttpRequest(baseUrl, 'POST', '/api/agent/patterns/receipt', writeAuth, {
+      patternId: 'mcp_cand_v2',
+      modId: 'oracle_mod',
+      sourceHash: 'sha_v2_win',
+      staticClean: true,
+      gameSessionId: 'sess_3',
+      debugLogClean: true,
+      portable: true,
+      metrics: { pitfallCount: 0, pollingTimerCount: 0, runtimeCostMs: 1.0 },
+    });
+    assert.equal(winPromo.status, 200);
+    assert.equal((winPromo.json as { promotedTo: string }).promotedTo, 'canonical');
+    assert.deepEqual((winPromo.json as { supersededPatternIds: string[] }).supersededPatternIds, ['mcp_cand_v1']);
+
+    const revPromo = await rawHttpRequest(baseUrl, 'POST', '/api/agent/patterns/revert', writeAuth, {
+      patternId: 'mcp_cand_v2',
+      reason: 'oracle revert test',
+    });
+    assert.equal(revPromo.status, 200);
+    assert.deepEqual((revPromo.json as { restoredIncumbentIds: string[] }).restoredIncumbentIds, ['mcp_cand_v1']);
+    const p1Restored = await rawHttpRequest(baseUrl, 'GET', '/api/agent/patterns?id=mcp_cand_v1', readAuth);
+    assert.equal(p1Restored.status, 200);
+    assert.equal((p1Restored.json as { pattern: { status: string } }).pattern.status, 'canonical');
+
+    const snapExp = await rawHttpRequest(baseUrl, 'GET', '/api/agent/patterns/export', readAuth);
+    assert.equal(snapExp.status, 200);
+    assert.equal((snapExp.json as { schemaVersion: string }).schemaVersion, 'x4forge.pattern-library.v1');
+    const snapSync = await rawHttpRequest(baseUrl, 'POST', '/api/agent/patterns/sync', writeAuth, snapExp.json);
+    assert.equal(snapSync.status, 200);
+    assert.equal((snapSync.json as { mergedPatterns: number }).mergedPatterns, 0);
+    const snapBad = await rawHttpRequest(baseUrl, 'POST', '/api/agent/patterns/sync', writeAuth, {
+      schemaVersion: 'bad',
+      patterns: [],
+    });
+    assert.equal(snapBad.status, 400);
 
     const mcpSearch = await mcp.request('tools/call', {
       name: 'search_reference_symbols',

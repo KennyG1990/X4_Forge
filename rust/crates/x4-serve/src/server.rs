@@ -2,11 +2,12 @@ use crate::auth::{load_or_create_studio_token, validate_bind_host};
 use crate::db::{iso_utc_from_ms, now_ms, ForgeDb};
 use crate::routes::{
     fallback_handler, get_agent_keys, get_agent_schema, get_effective_capabilities, get_health,
-    get_history, get_reference_search, get_reference_status, get_snapshots_list, get_workspace,
-    get_workspaces, post_agent_keys, post_agent_keys_revoke, post_cat_extract, post_cat_list,
-    post_history_revert, post_inspect, post_reference_scan, post_snapshots_create,
-    post_snapshots_delete, post_snapshots_restore, post_tree_hash, post_validate, post_workspace,
-    post_workspaces, AppState,
+    get_history, get_patterns, get_patterns_export, get_reference_search, get_reference_status,
+    get_snapshots_list, get_workspace, get_workspaces, post_agent_keys, post_agent_keys_revoke,
+    post_cat_extract, post_cat_list, post_history_revert, post_inspect, post_patterns_receipt,
+    post_patterns_record, post_patterns_revert, post_patterns_sync, post_reference_scan,
+    post_snapshots_create, post_snapshots_delete, post_snapshots_restore, post_tree_hash,
+    post_validate, post_workspace, post_workspaces, AppState,
 };
 use crate::upstream::validate_upstream_origin;
 use crate::ServeOptions;
@@ -49,6 +50,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/agent/tree-hash", post(post_tree_hash))
         .route("/api/agent/cat/list", post(post_cat_list))
         .route("/api/agent/cat/extract", post(post_cat_extract))
+        .route("/api/agent/patterns", get(get_patterns))
+        .route("/api/agent/patterns/export", get(get_patterns_export))
+        .route("/api/agent/patterns/record", post(post_patterns_record))
+        .route("/api/agent/patterns/receipt", post(post_patterns_receipt))
+        .route("/api/agent/patterns/revert", post(post_patterns_revert))
+        .route("/api/agent/patterns/sync", post(post_patterns_sync))
         .fallback(fallback_handler)
         .with_state(state)
 }

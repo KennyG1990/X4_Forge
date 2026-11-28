@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod capabilities;
 pub mod db;
+pub mod patterns;
 pub mod routes;
 pub mod server;
 pub mod static_files;
