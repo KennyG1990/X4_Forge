@@ -1320,6 +1320,98 @@
       ]
     },
     {
+      "routeKey": "POST /api/agent/patterns/receipt",
+      "method": "POST",
+      "template": "/api/agent/patterns/receipt",
+      "owner": "pattern.library.receipt",
+      "resourceClass": "configured-root",
+      "sourceRef": "config/forge-route-dispositions.json#/routes/POST ~1api~1agent~1patterns~1receipt",
+      "integrationBatch": "W3B0-internal",
+      "history": "visible",
+      "capability": {
+        "kind": "canonical",
+        "id": "pattern.library.receipt",
+        "version": 1
+      },
+      "semanticClass": "audit-retention",
+      "policy": "separately-governed",
+      "effects": [
+        "audit-write"
+      ],
+      "authorityScopes": [
+        "global"
+      ]
+    },
+    {
+      "routeKey": "POST /api/agent/patterns/record",
+      "method": "POST",
+      "template": "/api/agent/patterns/record",
+      "owner": "pattern.library.record",
+      "resourceClass": "configured-root",
+      "sourceRef": "config/forge-route-dispositions.json#/routes/POST ~1api~1agent~1patterns~1record",
+      "integrationBatch": "W3B0-internal",
+      "history": "visible",
+      "capability": {
+        "kind": "canonical",
+        "id": "pattern.library.record",
+        "version": 1
+      },
+      "semanticClass": "audit-retention",
+      "policy": "separately-governed",
+      "effects": [
+        "audit-write"
+      ],
+      "authorityScopes": [
+        "global"
+      ]
+    },
+    {
+      "routeKey": "POST /api/agent/patterns/revert",
+      "method": "POST",
+      "template": "/api/agent/patterns/revert",
+      "owner": "pattern.library.revert",
+      "resourceClass": "configured-root",
+      "sourceRef": "config/forge-route-dispositions.json#/routes/POST ~1api~1agent~1patterns~1revert",
+      "integrationBatch": "W3B0-internal",
+      "history": "visible",
+      "capability": {
+        "kind": "canonical",
+        "id": "pattern.library.revert",
+        "version": 1
+      },
+      "semanticClass": "audit-retention",
+      "policy": "separately-governed",
+      "effects": [
+        "audit-write"
+      ],
+      "authorityScopes": [
+        "global"
+      ]
+    },
+    {
+      "routeKey": "POST /api/agent/patterns/sync",
+      "method": "POST",
+      "template": "/api/agent/patterns/sync",
+      "owner": "pattern.library.sync",
+      "resourceClass": "configured-root",
+      "sourceRef": "config/forge-route-dispositions.json#/routes/POST ~1api~1agent~1patterns~1sync",
+      "integrationBatch": "W3B0-internal",
+      "history": "visible",
+      "capability": {
+        "kind": "canonical",
+        "id": "pattern.library.sync",
+        "version": 1
+      },
+      "semanticClass": "audit-retention",
+      "policy": "separately-governed",
+      "effects": [
+        "audit-write"
+      ],
+      "authorityScopes": [
+        "global"
+      ]
+    },
+    {
       "routeKey": "POST /api/agent/performance/collection",
       "method": "POST",
       "template": "/api/agent/performance/collection",
@@ -4251,10 +4343,27 @@
       ]
     },
     {
+      "id": "filesystem-writer:src/server/patternStore.ts",
+      "kind": "filesystem-writer",
+      "owner": "PatternStore",
+      "sourceRef": "config/durable-writers.json#/writers/43",
+      "integrationBatch": "W3B0-internal",
+      "semanticClass": "audit-retention",
+      "policy": "separately-governed",
+      "effects": [
+        "audit-write"
+      ],
+      "authorityScopes": [
+        "global",
+        "profile",
+        "workspace"
+      ]
+    },
+    {
       "id": "filesystem-writer:src/server/projectCheckSetup.ts",
       "kind": "filesystem-writer",
       "owner": "freezeProjectCheckSetup | openStagedFile",
-      "sourceRef": "config/durable-writers.json#/writers/43",
+      "sourceRef": "config/durable-writers.json#/writers/44",
       "integrationBatch": "W3B2",
       "semanticClass": "durable-local-mutation",
       "policy": "receipt-required",
@@ -4272,7 +4381,7 @@
       "id": "filesystem-writer:src/server/projectCheckStaging.ts",
       "kind": "filesystem-writer",
       "owner": "createOwnedProjectCheckStage | retireProjectCheckStageFiles",
-      "sourceRef": "config/durable-writers.json#/writers/44",
+      "sourceRef": "config/durable-writers.json#/writers/45",
       "integrationBatch": "W3B2",
       "semanticClass": "durable-local-mutation",
       "policy": "receipt-required",
@@ -4291,7 +4400,7 @@
       "id": "filesystem-writer:src/server/runtimeControl.ts",
       "kind": "filesystem-writer",
       "owner": "RuntimeControl.safeDirectory | RuntimeControl.request",
-      "sourceRef": "config/durable-writers.json#/writers/45",
+      "sourceRef": "config/durable-writers.json#/writers/46",
       "integrationBatch": "W3B1",
       "semanticClass": "durable-local-mutation",
       "policy": "receipt-required",
@@ -4325,7 +4434,7 @@
       "id": "filesystem-writer:src/server/sharedSourceCoordinator.ts",
       "kind": "filesystem-writer",
       "owner": "SharedSourceCoordinator",
-      "sourceRef": "config/durable-writers.json#/writers/46",
+      "sourceRef": "config/durable-writers.json#/writers/47",
       "integrationBatch": "W3B1",
       "semanticClass": "durable-local-mutation",
       "policy": "receipt-required",
@@ -4393,7 +4502,7 @@
       "id": "filesystem-writer:src/server/xmlReferenceMap.selftest.ts",
       "kind": "filesystem-writer",
       "owner": "runXmlReferenceMapSelftest",
-      "sourceRef": "config/durable-writers.json#/writers/47",
+      "sourceRef": "config/durable-writers.json#/writers/48",
       "integrationBatch": "W3B0-internal",
       "semanticClass": "fixture-cache",
       "policy": "receipt-exempt",
@@ -4500,7 +4609,7 @@
       "id": "filesystem-writer:vscode-extension/src/nativePerformanceIpc.selftest.ts",
       "kind": "filesystem-writer",
       "owner": "runNativePerformanceIpcSelftest | runNativePerformancePublicReplaySelftest",
-      "sourceRef": "config/durable-writers.json#/writers/48",
+      "sourceRef": "config/durable-writers.json#/writers/49",
       "integrationBatch": "W3B0-internal",
       "semanticClass": "fixture-cache",
       "policy": "receipt-exempt",
@@ -4517,7 +4626,7 @@
       "id": "filesystem-writer:vscode-extension/src/propertyCorrectionHost.selftest.ts",
       "kind": "filesystem-writer",
       "owner": "controlled native property correction regression",
-      "sourceRef": "config/durable-writers.json#/writers/49",
+      "sourceRef": "config/durable-writers.json#/writers/50",
       "integrationBatch": "W3B0-internal",
       "semanticClass": "fixture-cache",
       "policy": "receipt-exempt",
@@ -4752,6 +4861,23 @@
       "policy": "separately-governed",
       "effects": [
         "filesystem-write"
+      ],
+      "authorityScopes": [
+        "global",
+        "profile",
+        "workspace"
+      ]
+    },
+    {
+      "id": "sqlite:src/server/patternStore.ts",
+      "kind": "sqlite",
+      "owner": "PatternStore.constructor | PatternStore.seedDefaults | PatternStore.recordPatternCandidate | PatternStore.recordPatternReceipt | PatternStore.revertPatternPromotion | PatternStore.importPatternsSnapshot",
+      "sourceRef": "config/durable-writers.json#/additionalDatabases/2",
+      "integrationBatch": "W3B0-internal",
+      "semanticClass": "audit-retention",
+      "policy": "separately-governed",
+      "effects": [
+        "audit-write"
       ],
       "authorityScopes": [
         "global",

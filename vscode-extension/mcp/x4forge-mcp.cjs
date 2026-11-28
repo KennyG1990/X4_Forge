@@ -206,6 +206,12 @@ const DIAGNOSTIC_READ_LIVE_TOOLS = new Set([
   "list_reference_aiscripts",
   "get_driver_lease",
   "manage_driver_lease",
+  "search_pattern_library",
+  "export_pattern_library",
+  "record_pattern_candidate",
+  "record_pattern_receipt",
+  "revert_pattern_promotion",
+  "sync_pattern_library",
 ]);
 const PERFORMANCE_PROFILE_HTTP_FAILURES = { PROFILE_DISABLED: 503, PROFILE_BUSY: 409, PROFILE_RATE_LIMITED: 429, PROFILE_DISPOSED: 503, PROFILE_INPUT_INVALID: 400, PROFILE_ABORTED: 408, PROFILE_FAILED: 500, PROFILE_CLEANUP_UNCONFIRMED: 409 };
 const PERFORMANCE_COLLECTION_HTTP_FAILURES = { PERFORMANCE_DISPOSED: 503, PERFORMANCE_COLLECTION_BUSY: 409, PERFORMANCE_COLLECTION_REFUSED: 409, PROJECT_INPUT_INVALID: 400, PERFORMANCE_COLLECTION_FAILED: 500 };
@@ -3838,6 +3844,201 @@ const TOOLS = [
         truncated: "boolean",
         diagnostics: "array",
         byNode: "object",
+      },
+    ),
+  },
+  {
+    name: "search_pattern_library",
+    capabilityId: "pattern.library.search",
+    capabilityVersion: 1,
+    description: "Query canonical, proven-in-game, verified-static, draft, or superseded X4 patterns across MD, AIScript, Lua, XML patch, wares, and jobs along with revisions, receipts, and metrics.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        id: { type: "string", maxLength: 128 },
+        domain: { type: "string", enum: ["md", "aiscript", "lua", "xmlpatch", "wares", "jobs"] },
+        status: { type: "string", enum: ["draft", "verified_static", "proven_in_game", "canonical", "superseded"] },
+        q: { type: "string", maxLength: 256 },
+        query: { type: "string", maxLength: 256 },
+        includeSuperseded: { type: "boolean" },
+      },
+    },
+    handler: async (args) => {
+      const q = new URLSearchParams();
+      if (args.id !== undefined) q.set("id", String(args.id));
+      if (args.domain !== undefined) q.set("domain", String(args.domain));
+      if (args.status !== undefined) q.set("status", String(args.status));
+      if (args.q !== undefined) q.set("q", String(args.q));
+      if (args.query !== undefined) q.set("query", String(args.query));
+      if (args.includeSuperseded !== undefined) q.set("includeSuperseded", String(args.includeSuperseded));
+      return requireResponse(
+        await forge("GET", `/api/agent/patterns?${q}`),
+        "Pattern library search",
+        {
+          ok: "boolean",
+          count: "number",
+          patterns: "array",
+        },
+      );
+    },
+  },
+  {
+    name: "export_pattern_library",
+    capabilityId: "pattern.library.export",
+    capabilityVersion: 1,
+    description: "Export the normalized SQLite WAL pattern library (patterns, revisions, receipts, metrics) as a canonical x4forge.pattern-library.v1 JSON snapshot.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {},
+    },
+    handler: async () => requireResponse(
+      await forge("GET", "/api/agent/patterns/export"),
+      "Pattern library export",
+      {
+        schemaVersion: "string",
+        exportedAt: "string",
+        patterns: "array",
+        revisions: "array",
+        receipts: "array",
+        metrics: "array",
+      },
+    ),
+  },
+  {
+    name: "record_pattern_candidate",
+    capabilityId: "pattern.library.record",
+    capabilityVersion: 1,
+    description: "Create or update a non-immutable pattern candidate in SQLite WAL with deterministic portability scanning and an immutable revision record.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "domain", "title", "intentSignature", "snippetBody"],
+      properties: {
+        id: { type: "string", maxLength: 128 },
+        domain: { type: "string", enum: ["md", "aiscript", "lua", "xmlpatch", "wares", "jobs"] },
+        title: { type: "string", maxLength: 256 },
+        intentSignature: { type: "string", maxLength: 256 },
+        snippetBody: { type: "string", maxLength: 65536 },
+        antiPatternBody: { type: "string", maxLength: 16384 },
+        rationale: { type: "string", maxLength: 4096 },
+        provenance: { type: "object", additionalProperties: true },
+        createdBy: { type: "string", maxLength: 128 },
+        staticClean: { type: "boolean" },
+        modId: { type: "string", maxLength: 128 },
+        allowedModGlobals: { type: "array", items: { type: "string", maxLength: 128 } },
+      },
+    },
+    handler: async (args) => requireResponse(
+      await forge("POST", "/api/agent/patterns/record", args),
+      "Record pattern candidate",
+      {
+        ok: "boolean",
+        version: "number",
+        pattern: "object",
+        portability: "object",
+        revision: "object",
+      },
+    ),
+  },
+  {
+    name: "record_pattern_receipt",
+    capabilityId: "pattern.library.receipt",
+    capabilityVersion: 1,
+    description: "Record static and in-game evidence receipts and metrics against a pattern and evaluate deterministic 3-tier auto-promotion and incumbent superseding.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["patternId", "modId", "sourceHash", "staticClean"],
+      properties: {
+        patternId: { type: "string", maxLength: 128 },
+        modId: { type: "string", maxLength: 128 },
+        sourceHash: { type: "string", maxLength: 128 },
+        staticClean: { type: "boolean" },
+        gameSessionId: { type: "string", maxLength: 128 },
+        debugLogClean: { type: "boolean" },
+        portable: { type: "boolean" },
+        allowedModGlobals: { type: "array", items: { type: "string", maxLength: 128 } },
+        metrics: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            pitfallCount: { type: "integer" },
+            pollingTimerCount: { type: "integer" },
+            runtimeCostMs: { type: "number" },
+          },
+        },
+      },
+    },
+    handler: async (args) => requireResponse(
+      await forge("POST", "/api/agent/patterns/receipt", args),
+      "Record pattern receipt",
+      {
+        ok: "boolean",
+        pattern: "object",
+        receipt: "object",
+        portability: "object",
+        promotedFrom: "string",
+        promotedTo: "string",
+        supersededPatternIds: "array",
+        promotionBlockedReasons: "array",
+      },
+    ),
+  },
+  {
+    name: "revert_pattern_promotion",
+    capabilityId: "pattern.library.revert",
+    capabilityVersion: 1,
+    description: "Roll back the most recent status promotion of a pattern and atomically restore any canonical incumbents it superseded.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["patternId"],
+      properties: {
+        patternId: { type: "string", maxLength: 128 },
+        reason: { type: "string", maxLength: 512 },
+      },
+    },
+    handler: async (args) => requireResponse(
+      await forge("POST", "/api/agent/patterns/revert", args),
+      "Revert pattern promotion",
+      {
+        ok: "boolean",
+        pattern: "object",
+        restoredIncumbentIds: "array",
+        revision: "object",
+      },
+    ),
+  },
+  {
+    name: "sync_pattern_library",
+    capabilityId: "pattern.library.sync",
+    capabilityVersion: 1,
+    description: "Validate and atomically merge an x4forge.pattern-library.v1 snapshot (patterns, revisions, receipts, metrics) into the SQLite WAL pattern library.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["schemaVersion", "patterns"],
+      properties: {
+        schemaVersion: { type: "string", maxLength: 64 },
+        exportedAt: { type: "string", maxLength: 64 },
+        patterns: { type: "array", items: { type: "object", additionalProperties: true } },
+        revisions: { type: "array", items: { type: "object", additionalProperties: true } },
+        receipts: { type: "array", items: { type: "object", additionalProperties: true } },
+        metrics: { type: "array", items: { type: "object", additionalProperties: true } },
+      },
+    },
+    handler: async (args) => requireResponse(
+      await forge("POST", "/api/agent/patterns/sync", args),
+      "Sync pattern library snapshot",
+      {
+        ok: "boolean",
+        mergedPatterns: "number",
+        skippedPatterns: "number",
+        insertedRevisions: "number",
+        insertedReceipts: "number",
+        insertedMetrics: "number",
       },
     ),
   },

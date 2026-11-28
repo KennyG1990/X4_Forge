@@ -12,6 +12,7 @@ const topLevelSources = [path.join(root, "server.ts")];
 const additionalDatabaseSources = [
   "src/server/sharedSourceCoordinator.ts",
   "src/server/projectCheckLeaseWorker.py",
+  "src/server/patternStore.ts",
 ];
 const DATABASE_COUNT_KEYS = ["mutationStatements", "transactionCalls", "statementRuns", "execCalls", "pragmaCalls"];
 
@@ -325,6 +326,7 @@ function selftest() {
   ok("additional_database_missing_failure_contract_rejected", auditManifest({ ...withAdditional, additionalDatabases: [{ ...additionalDatabase, failureContract: "" }] }, currentAdditional).some(error => error.includes("database failureContract required")));
   ok("additional_database_manifest_shape_rejected", auditManifest({ ...withAdditional, additionalDatabases: {} }, currentAdditional).some(error => error.includes("additionalDatabases must be an array")));
   ok("shared_source_sql_discovered_independently", scanSources().additionalDatabases.some(entry => entry.file === "src/server/sharedSourceCoordinator.ts" && entry.mutationStatements > 0 && entry.transactionCalls > 0));
+  ok("pattern_store_sql_discovered_independently", scanSources().additionalDatabases.some(entry => entry.file === "src/server/patternStore.ts" && entry.mutationStatements > 0 && entry.transactionCalls > 0));
   const fixtureFile = path.join(root, "synthetic-durable-writer-eol-fixture.ts");
   const fixtureLf = [
     "const prefix = '0123456789012345678901234567890123456789';",

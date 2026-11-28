@@ -140,6 +140,7 @@
     "src/lib/parentLiveness.ts",
     "src/lib/patchReadiness.ts",
     "src/lib/pathRoles.ts",
+    "src/lib/patternLibrary.ts",
     "src/lib/platformRelease.ts",
     "src/lib/portSemantics.ts",
     "src/lib/positionPicker.ts",
@@ -252,6 +253,7 @@
     "src/server/modFolderImportRequest.ts",
     "src/server/nativePerformanceBroker.ts",
     "src/server/npcIdentityProbe.ts",
+    "src/server/patternStore.ts",
     "src/server/projectApiContract.ts",
     "src/server/projectCheckApproval.ts",
     "src/server/projectCheckCommand.ts",
@@ -2027,6 +2029,30 @@
       ],
       "resourceClass": "public",
       "workspaceMode": "optional"
+    },
+    "GET /api/agent/patterns": {
+      "disposition": "canonical-capability",
+      "owner": "pattern.library.search",
+      "registrations": 1,
+      "agentScopes": [
+        "read",
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "configured-root",
+      "workspaceMode": "none"
+    },
+    "GET /api/agent/patterns/export": {
+      "disposition": "canonical-capability",
+      "owner": "pattern.library.export",
+      "registrations": 1,
+      "agentScopes": [
+        "read",
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "configured-root",
+      "workspaceMode": "none"
     },
     "GET /api/agent/performance": {
       "disposition": "canonical-capability",
@@ -3910,6 +3936,50 @@
       "resourceClass": "configured-root",
       "workspaceMode": "none"
     },
+    "POST /api/agent/patterns/receipt": {
+      "disposition": "canonical-capability",
+      "owner": "pattern.library.receipt",
+      "registrations": 1,
+      "agentScopes": [
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "configured-root",
+      "workspaceMode": "none"
+    },
+    "POST /api/agent/patterns/record": {
+      "disposition": "canonical-capability",
+      "owner": "pattern.library.record",
+      "registrations": 1,
+      "agentScopes": [
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "configured-root",
+      "workspaceMode": "none"
+    },
+    "POST /api/agent/patterns/revert": {
+      "disposition": "canonical-capability",
+      "owner": "pattern.library.revert",
+      "registrations": 1,
+      "agentScopes": [
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "configured-root",
+      "workspaceMode": "none"
+    },
+    "POST /api/agent/patterns/sync": {
+      "disposition": "canonical-capability",
+      "owner": "pattern.library.sync",
+      "registrations": 1,
+      "agentScopes": [
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "configured-root",
+      "workspaceMode": "none"
+    },
     "POST /api/agent/performance/collection": {
       "disposition": "canonical-capability",
       "owner": "performance.collect",
@@ -4906,6 +4976,12 @@
     "patch.targets.list@1": "4c944468c3d56dfc397b173f6a45eb8bcc9fb76be12be5071498aaa9a723ba65",
     "patch.xpath.complete@1": "888f087f23f772b0e2eaca81652e7a175a4341c47ef9b7ae2109312f6e6a4c99",
     "patch.xpath.synthesize@1": "fd3c1abee3d75c66992dbf905b78cbe1de6e303dd72a31bea3749d5f7f0f5d43",
+    "pattern.library.export@1": "c02b23936afd21b854d88a8b587cd082aa683c6ff0e35dc42568cd9140303650",
+    "pattern.library.receipt@1": "76bf875c24b1f0f8c15f7b99a2ae183822d83b9f773853a1c96e67317265e668",
+    "pattern.library.record@1": "8639dc26201162fdf1aaa600a647e383bf39bc9e400564daad891dfde0d91cc4",
+    "pattern.library.revert@1": "7d96ff6373ae11d706a1fc9301dd9d366bcffd3d3bf3023577d70110e2b4c098",
+    "pattern.library.search@1": "4f4782a5e9188f4e784a1704991eaec5ccf6ec2cd2668fe6b14cb52461903bd5",
+    "pattern.library.sync@1": "67620a464bea6f48275f2e6477190a7e46ba9a538193f71e96802da4d2b42825",
     "performance.collect@1": "3388a193408ec6e83ad3228705b7b9acaeb488580995c4359a844047871bd9ff",
     "performance.native.collect@1": "8521e03600b98b7ced7b49205f8dfe95b8e018337d6c63e83e9a88596e7792a2",
     "performance.native.read@1": "c0e1f66557859226078fdb994589eb29bac9fc3b43b5f5775ecf1b9b739eb0b1",
@@ -4977,8 +5053,8 @@
     "workspace.roundtrip.check@1": "c1a1c89c1eb3f44f8f16e6ca03e9787318eec5065bcf25dd2c3ce3a4b4045185"
   },
   "mcpModuleSignature": {
-    "version": 46,
-    "hash": "9470327ec7573c324cf345eea97f3dfb9bedae68c6272cd4db52a0a8ec9269ed"
+    "version": 47,
+    "hash": "a0b3d1320ab35a7e746a6d01ae59897ec999132fe4662bedf62ce39f0e1f069e"
   },
   "mcpSignatures": {
     "validate_mod": "536c11b1ddbd5575f54ee832e887149947ae5b302a0fa873c04113d474b64448",
@@ -5094,7 +5170,13 @@
     "critique_md_graph": "562d4f2c6355f9b2c0534f0e5cfdc04cffdcda43b26fe0c7baba4754246ef77c",
     "explain_md_graph": "01a794f053ac3692ef762ae2742b583165ec93c888a1cd816c6c2155f4c9debb",
     "simulate_md_graph": "1f90a23daa5a4e6bb5f18786b305337a7f3abe1f700a9a153c8355f666f1fc38",
-    "diagnose_workspace_nodes": "119df8048e19a213bfbd59f5068de6c8dff5d6e0788974fea36bdaa50232490a"
+    "diagnose_workspace_nodes": "119df8048e19a213bfbd59f5068de6c8dff5d6e0788974fea36bdaa50232490a",
+    "search_pattern_library": "b092e63b2137d4684735172f57e72b12be838014af6728b667433b235097696f",
+    "export_pattern_library": "d09a991ca019175734d1b9b3ae3b0193952b7b2e7cb391a563afa9c4a1bae219",
+    "record_pattern_candidate": "142b19269c983b79aad2226515e253c963ffb91252a44ae1504c855dc0e08b1c",
+    "record_pattern_receipt": "1eff2f06573ebf77029620953017fb04a72487868fe72b21646acbc8626126ea",
+    "revert_pattern_promotion": "e02a5ec443e6d5720fe3a4bcb5e9138b02fbe07d588b1ad820e52bef07b5624d",
+    "sync_pattern_library": "a1451b3466ece26d01aed4583082cab597909e958b067fc519e69a333baedb85"
   },
   "mcpCapabilityIdentities": {
     "validate_mod": "project.validate@1",
@@ -5210,6 +5292,12 @@
     "critique_md_graph": "workspace.graph.critic@1",
     "explain_md_graph": "workspace.graph.explain@1",
     "simulate_md_graph": "workspace.graph.simulate@1",
-    "diagnose_workspace_nodes": "workspace.nodes.diagnose@1"
+    "diagnose_workspace_nodes": "workspace.nodes.diagnose@1",
+    "search_pattern_library": "pattern.library.search@1",
+    "export_pattern_library": "pattern.library.export@1",
+    "record_pattern_candidate": "pattern.library.record@1",
+    "record_pattern_receipt": "pattern.library.receipt@1",
+    "revert_pattern_promotion": "pattern.library.revert@1",
+    "sync_pattern_library": "pattern.library.sync@1"
   }
 }

@@ -78,6 +78,12 @@ const DIAGNOSTIC_READ_TOOLS = [
   'explain_md_graph',
   'simulate_md_graph',
   'diagnose_workspace_nodes',
+  'search_pattern_library',
+  'export_pattern_library',
+  'record_pattern_candidate',
+  'record_pattern_receipt',
+  'revert_pattern_promotion',
+  'sync_pattern_library',
 ];
 
 const MD_NAVIGATION_TOOL = 'navigate_md_script';
@@ -176,6 +182,7 @@ const READ_TOOLS = [
   'get_ai_spend_status', 'preview_contract_glue', 'audit_workspace_patches', 'inspect_schema_domain',
   'list_reference_manifest_files', 'get_live_bridge_state', 'get_runtime_control_status', 'analyze_cue_telemetry', 'get_game_log_status',
   'get_studio_preferences', 'get_driver_lease', 'critique_md_graph', 'explain_md_graph', 'simulate_md_graph', 'diagnose_workspace_nodes',
+  'search_pattern_library', 'export_pattern_library',
 ];
 const WRITE_TOOLS = [
   'validate_mod', 'list_schema_domains', 'get_workspace', 'compile_workspace', 'author_check',
@@ -1441,6 +1448,104 @@ const server = http.createServer(function serveMcpFixture(request, response): vo
     });
     return;
   }
+  if (request.method === 'GET' && (request.url === '/api/agent/patterns' || request.url?.startsWith('/api/agent/patterns?'))) {
+    routeCalls.push({ method: request.method, path: request.url, body: null });
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({
+      ok: true,
+      count: 1,
+      patterns: [{ id: 'kill_capture_group', domain: 'md', title: 'Kill capture', intentSignature: 'md.group.kill_listener', status: 'canonical', version: 1 }],
+    }));
+    return;
+  }
+  if (request.method === 'GET' && request.url === '/api/agent/patterns/export') {
+    routeCalls.push({ method: request.method, path: request.url, body: null });
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({
+      schemaVersion: 'x4forge.pattern-library.v1',
+      exportedAt: '2026-11-28T00:00:00.000Z',
+      patterns: [{ id: 'kill_capture_group', domain: 'md', status: 'canonical', version: 1 }],
+      revisions: [],
+      receipts: [],
+      metrics: [],
+    }));
+    return;
+  }
+  if (request.method === 'POST' && request.url === '/api/agent/patterns/record') {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      const body = JSON.parse(raw);
+      routeCalls.push({ method: request.method || '', path: request.url || '', body });
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({
+        ok: true,
+        version: 1,
+        pattern: { id: body.id, domain: body.domain, title: body.title, status: body.staticClean ? 'verified_static' : 'draft', version: 1 },
+        portability: { portable: true, violations: [] },
+        revision: { revisionId: 'rev_fixture_1', patternId: body.id },
+      }));
+    });
+    return;
+  }
+  if (request.method === 'POST' && request.url === '/api/agent/patterns/receipt') {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      const body = JSON.parse(raw);
+      routeCalls.push({ method: request.method || '', path: request.url || '', body });
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({
+        ok: true,
+        pattern: { id: body.patternId, status: 'canonical' },
+        receipt: { receiptId: 'rcpt_fixture_1', patternId: body.patternId },
+        portability: { portable: true, violations: [] },
+        promotedFrom: 'verified_static',
+        promotedTo: 'canonical',
+        supersededPatternIds: [],
+        promotionBlockedReasons: [],
+      }));
+    });
+    return;
+  }
+  if (request.method === 'POST' && request.url === '/api/agent/patterns/revert') {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      const body = JSON.parse(raw);
+      routeCalls.push({ method: request.method || '', path: request.url || '', body });
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({
+        ok: true,
+        pattern: { id: body.patternId, status: 'verified_static' },
+        restoredIncumbentIds: [],
+        revision: { revisionId: 'rev_fixture_revert', patternId: body.patternId },
+      }));
+    });
+    return;
+  }
+  if (request.method === 'POST' && request.url === '/api/agent/patterns/sync') {
+    let raw = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { raw += chunk; });
+    request.on('end', () => {
+      const body = JSON.parse(raw);
+      routeCalls.push({ method: request.method || '', path: request.url || '', body });
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({
+        ok: true,
+        mergedPatterns: 0,
+        skippedPatterns: Array.isArray(body.patterns) ? body.patterns.length : 0,
+        insertedRevisions: 0,
+        insertedReceipts: 0,
+        insertedMetrics: 0,
+      }));
+    });
+    return;
+  }
   response.writeHead(404, { 'Content-Type': 'application/json' });
   response.end(JSON.stringify({ error: 'not found' }));
 });
@@ -1538,6 +1643,23 @@ try {
       assert.equal(inspection.result?.isError, true, 'inspect output guard must reject ' + malformed);
     }
     endpointMode = 'normal';
+
+    routeCalls.length = 0;
+    const patSearch = await client.request('tools/call', { name: 'search_pattern_library', arguments: { domain: 'md', includeSuperseded: false } });
+    assert.equal(patSearch.error, undefined);
+    assert.equal(JSON.parse(String(patSearch.result?.content?.[0]?.text || '{}')).count, 1);
+    const patExport = await client.request('tools/call', { name: 'export_pattern_library', arguments: {} });
+    assert.equal(patExport.error, undefined);
+    assert.equal(JSON.parse(String(patExport.result?.content?.[0]?.text || '{}')).schemaVersion, 'x4forge.pattern-library.v1');
+    const deniedWritePat = await client.request('tools/call', {
+      name: 'record_pattern_candidate',
+      arguments: { id: 'pat_x', domain: 'md', title: 'X', intentSignature: 'md.x', snippetBody: '<cue name="X"/>' },
+    });
+    assert.equal(deniedWritePat.error?.code, -32602, 'read key must not expose or execute write pattern tools');
+    assert.deepEqual(routeCalls, [
+      { method: 'GET', path: '/api/agent/patterns?domain=md&includeSuperseded=false', body: null },
+      { method: 'GET', path: '/api/agent/patterns/export', body: null },
+    ]);
   });
 
   mode = 'expression-check-only';
@@ -1795,6 +1917,51 @@ try {
     const conflictLeaseReply = await client.request('tools/call', { name: 'manage_driver_lease', arguments: { action: 'acquire', driver: 'conflict-fixture' } });
     assert.equal(conflictLeaseReply.result?.isError, true);
     assert.equal(JSON.parse(String(conflictLeaseReply.result?.content?.[0]?.text || '{}')).code, 'DRIVER_LEASE_HELD');
+    const patSearchReply = await client.request('tools/call', { name: 'search_pattern_library', arguments: { domain: 'md' } });
+    assert.equal(patSearchReply.error, undefined);
+    assert.equal(JSON.parse(String(patSearchReply.result?.content?.[0]?.text || '{}')).count, 1);
+    const patExportReply = await client.request('tools/call', { name: 'export_pattern_library', arguments: {} });
+    assert.equal(patExportReply.error, undefined);
+    assert.equal(JSON.parse(String(patExportReply.result?.content?.[0]?.text || '{}')).schemaVersion, 'x4forge.pattern-library.v1');
+    const patRecordReply = await client.request('tools/call', {
+      name: 'record_pattern_candidate',
+      arguments: {
+        id: 'pat_live_fixture',
+        domain: 'md',
+        title: 'Live Fixture Pattern',
+        intentSignature: 'md.fixture.live',
+        snippetBody: '<cue name="LiveFixture"/>',
+        staticClean: true,
+      },
+    });
+    assert.equal(patRecordReply.error, undefined);
+    assert.equal(JSON.parse(String(patRecordReply.result?.content?.[0]?.text || '{}')).pattern?.status, 'verified_static');
+    const patReceiptReply = await client.request('tools/call', {
+      name: 'record_pattern_receipt',
+      arguments: {
+        patternId: 'pat_live_fixture',
+        modId: 'fixture_mod',
+        sourceHash: 'abc123',
+        staticClean: true,
+        gameSessionId: 'gs_1',
+        debugLogClean: true,
+        metrics: { pitfallCount: 0, pollingTimerCount: 0, runtimeCostMs: 0.5 },
+      },
+    });
+    assert.equal(patReceiptReply.error, undefined);
+    assert.equal(JSON.parse(String(patReceiptReply.result?.content?.[0]?.text || '{}')).promotedTo, 'canonical');
+    const patRevertReply = await client.request('tools/call', {
+      name: 'revert_pattern_promotion',
+      arguments: { patternId: 'pat_live_fixture', reason: 'fixture check' },
+    });
+    assert.equal(patRevertReply.error, undefined);
+    assert.equal(JSON.parse(String(patRevertReply.result?.content?.[0]?.text || '{}')).pattern?.status, 'verified_static');
+    const patSyncReply = await client.request('tools/call', {
+      name: 'sync_pattern_library',
+      arguments: { schemaVersion: 'x4forge.pattern-library.v1', patterns: [] },
+    });
+    assert.equal(patSyncReply.error, undefined);
+    assert.equal(JSON.parse(String(patSyncReply.result?.content?.[0]?.text || '{}')).ok, true);
     assert.deepEqual(routeCalls.map(call => `${call.method} ${call.path}`), [
       'POST /api/agent/project/validate/check',
       'GET /api/agent/workspace',
@@ -1822,6 +1989,12 @@ try {
       'GET /api/agent/lease',
       'POST /api/agent/lease',
       'POST /api/agent/lease',
+      'GET /api/agent/patterns?domain=md',
+      'GET /api/agent/patterns/export',
+      'POST /api/agent/patterns/record',
+      'POST /api/agent/patterns/receipt',
+      'POST /api/agent/patterns/revert',
+      'POST /api/agent/patterns/sync',
     ], 'current-contract execution must use current capability routes');
 
     routeCalls.length = 0;
@@ -1903,6 +2076,12 @@ try {
       { name: 'explain_md_graph', arguments: { diagnostic: { severity: 'fatal', message: 'bad' } } },
       { name: 'simulate_md_graph', arguments: { seed: { $x: [] } } },
       { name: 'diagnose_workspace_nodes', arguments: { links: [] } },
+      { name: 'search_pattern_library', arguments: { domain: 'bogus_domain' } },
+      { name: 'export_pattern_library', arguments: { extra: true } },
+      { name: 'record_pattern_candidate', arguments: { id: 'pat_x', domain: 'md' } },
+      { name: 'record_pattern_receipt', arguments: { patternId: 'pat_x', modId: 'm', sourceHash: 'h', staticClean: 'yes' } },
+      { name: 'revert_pattern_promotion', arguments: {} },
+      { name: 'sync_pattern_library', arguments: { schemaVersion: 'x4forge.pattern-library.v1' } },
     ]) {
       const denied = await client.request('tools/call', invalid);
       assert.equal(denied.error?.code, -32602, `${invalid.name} malformed input must fail before HTTP`);

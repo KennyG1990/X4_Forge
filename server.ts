@@ -347,6 +347,7 @@ import { parseParentLivenessContract, runParentLivenessSelftest, watchParentIpc 
 import { runLatestValueWriteQueueSelftest } from "./src/lib/latestValueWriteQueue";
 import { artifactPlanIdentity, buildArtifactPlan, buildArtifactPlanWithDiskIdentity, createArtifactPathMatcher, hashArtifactFile, materializeArtifact, ROUND_TRIP_TEXT_EXTS, sameArtifactStamp, verifyMaterializedArtifact, type ArtifactPlan } from "./src/lib/artifactPipeline";
 import { shouldUseRustForDirectory, tryRustHashTree } from "./src/server/rustAccelerator";
+import { PatternStore, PatternStoreError } from "./src/server/patternStore";
 import { buildProjectFileInventory, runProjectFileInventorySelftest } from "./src/lib/projectFileInventory";
 import { forecastCatalogArtifact, materializeCatalogArtifact } from "./src/lib/artifactPackager";
 import { dataPath, resolveDataDir, runDataDirSelftest } from "./src/lib/dataDir";
@@ -669,6 +670,15 @@ function getStudioDb(): StudioDb | null {
   studioDb = isDbAvailable().available ? openStudioDb(dataPath('studio-cache')) : null;
   if (studioDb) console.log(`[studio-db] SQLite cache active at ${studioDb.path}`);
   return studioDb;
+}
+
+let patternStore: PatternStore | null = null;
+function getPatternStore(): PatternStore {
+  if (!patternStore) {
+    const targetPath = process.env.X4_PATTERN_DB_PATH?.trim() || dataPath('forge.db');
+    patternStore = new PatternStore(targetPath);
+  }
+  return patternStore;
 }
 
 function reloadSchemaLibrary(): SchemaLibrary {
@@ -1362,6 +1372,12 @@ function authMiddleware(req: express.Request, res: express.Response, next: expre
       || authority.decision.routeKey === 'POST /api/agent/workspace/explain'
       || authority.decision.routeKey === 'POST /api/agent/workspace/node-diagnostics'
       || authority.decision.routeKey === 'POST /api/agent/workspace/simulate'
+      || authority.decision.routeKey === 'GET /api/agent/patterns'
+      || authority.decision.routeKey === 'GET /api/agent/patterns/export'
+      || authority.decision.routeKey === 'POST /api/agent/patterns/record'
+      || authority.decision.routeKey === 'POST /api/agent/patterns/receipt'
+      || authority.decision.routeKey === 'POST /api/agent/patterns/revert'
+      || authority.decision.routeKey === 'POST /api/agent/patterns/sync'
       || (authority.decision.routeKey === 'GET /api/agent/status'
         && (req.query.inspectDeployTarget !== undefined || req.query.inspectDeployEffect !== undefined))
       || authority.decision.routeKey === 'POST /api/agent/history/:id/revert'
@@ -16249,6 +16265,198 @@ app.get("/api/agent/help/knowledge", (req, res) => {
   }
 });
 
+function sendPatternRouteError(res: express.Response, error: unknown, fallback: string) {
+  if (error instanceof PatternStoreError) {
+    return res.status(error.status).json({ ok: false, code: error.code, error: error.message });
+  }
+  return res.status(500).json({ ok: false, error: errorMessage(error) || fallback });
+}
+
+app.get("/api/agent/patterns", (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const queryError = validateClosedAgentQuery(
+      req.query,
+      ['id', 'domain', 'status', 'q', 'query', 'includeSuperseded', 'include_superseded', 'workspaceId', 'clientId'],
+      'pattern.library.search',
+    );
+    if (queryError) return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: queryError });
+    const qRaw = typeof req.query.q === 'string'
+      ? req.query.q
+      : typeof req.query.query === 'string'
+        ? req.query.query
+        : undefined;
+    const includeRaw = typeof req.query.includeSuperseded === 'string'
+      ? req.query.includeSuperseded
+      : typeof req.query.include_superseded === 'string'
+        ? req.query.include_superseded
+        : '';
+    return res.json(getPatternStore().searchPatterns({
+      id: typeof req.query.id === 'string' ? req.query.id : undefined,
+      domain: typeof req.query.domain === 'string' ? req.query.domain : undefined,
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      q: qRaw,
+      includeSuperseded: includeRaw.toLowerCase() === 'true' || includeRaw === '1',
+    }));
+  } catch (error) {
+    return sendPatternRouteError(res, error, 'pattern search failed');
+  }
+});
+
+app.get("/api/agent/patterns/export", (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const queryError = validateClosedAgentQuery(req.query, ['workspaceId', 'clientId'], 'pattern.library.export');
+    if (queryError) return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: queryError });
+    return res.json(getPatternStore().exportPatternsSnapshot());
+  } catch (error) {
+    return sendPatternRouteError(res, error, 'pattern export failed');
+  }
+});
+
+app.post("/api/agent/patterns/record", (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    if (!isPlainRecord(req.body)) {
+      return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: 'pattern.library.record requires a JSON object body.' });
+    }
+    const allowedKeys = new Set([
+      'id', 'domain', 'title', 'intentSignature', 'intent_signature', 'snippetBody', 'snippet_body',
+      'antiPatternBody', 'anti_pattern_body', 'rationale', 'provenance', 'createdBy', 'created_by',
+      'staticClean', 'static_clean', 'modId', 'mod_id', 'allowedModGlobals', 'allowed_mod_globals',
+    ]);
+    const unknown = Object.keys(req.body).filter(k => !allowedKeys.has(k));
+    if (unknown.length) {
+      return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: `pattern.library.record does not accept: ${unknown.join(', ')}` });
+    }
+    const body = req.body;
+    const strField = (camel: string, snake: string): string => {
+      const val = body[camel] !== undefined ? body[camel] : body[snake];
+      return typeof val === 'string' ? val : '';
+    };
+    const rawGlobals = body.allowedModGlobals !== undefined ? body.allowedModGlobals : body.allowed_mod_globals;
+    const allowedModGlobals = Array.isArray(rawGlobals)
+      ? rawGlobals.filter((v): v is string => typeof v === 'string')
+      : [];
+    const staticCleanRaw = body.staticClean !== undefined ? body.staticClean : body.static_clean;
+    const provenanceRaw = isPlainRecord(body.provenance) ? body.provenance : {};
+    const actorLabel = decoratedReq(req).__actor?.label || 'Studio UI';
+    return res.json(getPatternStore().recordPatternCandidate({
+      id: strField('id', 'id'),
+      domain: strField('domain', 'domain'),
+      title: strField('title', 'title'),
+      intentSignature: strField('intentSignature', 'intent_signature'),
+      snippetBody: strField('snippetBody', 'snippet_body'),
+      antiPatternBody: strField('antiPatternBody', 'anti_pattern_body'),
+      rationale: strField('rationale', 'rationale'),
+      provenance: provenanceRaw,
+      createdBy: strField('createdBy', 'created_by'),
+      staticClean: staticCleanRaw === true,
+      modId: strField('modId', 'mod_id'),
+      allowedModGlobals,
+    }, actorLabel));
+  } catch (error) {
+    return sendPatternRouteError(res, error, 'pattern record failed');
+  }
+});
+
+app.post("/api/agent/patterns/receipt", (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    if (!isPlainRecord(req.body)) {
+      return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: 'pattern.library.receipt requires a JSON object body.' });
+    }
+    const allowedKeys = new Set([
+      'patternId', 'pattern_id', 'modId', 'mod_id', 'sourceHash', 'source_hash',
+      'staticClean', 'static_clean', 'gameSessionId', 'game_session_id',
+      'debugLogClean', 'debug_log_clean', 'portable', 'allowedModGlobals', 'allowed_mod_globals', 'metrics',
+    ]);
+    const unknown = Object.keys(req.body).filter(k => !allowedKeys.has(k));
+    if (unknown.length) {
+      return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: `pattern.library.receipt does not accept: ${unknown.join(', ')}` });
+    }
+    const body = req.body;
+    const strField = (camel: string, snake: string): string => {
+      const val = body[camel] !== undefined ? body[camel] : body[snake];
+      return typeof val === 'string' ? val : '';
+    };
+    const rawGlobals = body.allowedModGlobals !== undefined ? body.allowedModGlobals : body.allowed_mod_globals;
+    const allowedModGlobals = Array.isArray(rawGlobals)
+      ? rawGlobals.filter((v): v is string => typeof v === 'string')
+      : [];
+    const metricsRaw = isPlainRecord(body.metrics) ? body.metrics : null;
+    const metrics = metricsRaw
+      ? {
+          pitfallCount: typeof metricsRaw.pitfallCount === 'number'
+            ? metricsRaw.pitfallCount
+            : typeof metricsRaw.pitfall_count === 'number' ? metricsRaw.pitfall_count : 0,
+          pollingTimerCount: typeof metricsRaw.pollingTimerCount === 'number'
+            ? metricsRaw.pollingTimerCount
+            : typeof metricsRaw.polling_timer_count === 'number' ? metricsRaw.polling_timer_count : 0,
+          runtimeCostMs: typeof metricsRaw.runtimeCostMs === 'number'
+            ? metricsRaw.runtimeCostMs
+            : typeof metricsRaw.runtime_cost_ms === 'number' ? metricsRaw.runtime_cost_ms : 0,
+        }
+      : undefined;
+    const staticCleanRaw = body.staticClean !== undefined ? body.staticClean : body.static_clean;
+    const debugLogCleanRaw = body.debugLogClean !== undefined ? body.debugLogClean : body.debug_log_clean;
+    const actorLabel = decoratedReq(req).__actor?.label || 'Studio UI';
+    return res.json(getPatternStore().recordPatternReceipt({
+      patternId: strField('patternId', 'pattern_id'),
+      modId: strField('modId', 'mod_id'),
+      sourceHash: strField('sourceHash', 'source_hash'),
+      staticClean: staticCleanRaw === true,
+      gameSessionId: strField('gameSessionId', 'game_session_id'),
+      debugLogClean: debugLogCleanRaw === true,
+      portable: body.portable !== false,
+      allowedModGlobals,
+      metrics,
+    }, actorLabel));
+  } catch (error) {
+    return sendPatternRouteError(res, error, 'pattern receipt failed');
+  }
+});
+
+app.post("/api/agent/patterns/revert", (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    if (!isPlainRecord(req.body)) {
+      return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: 'pattern.library.revert requires a JSON object body.' });
+    }
+    const allowedKeys = new Set(['patternId', 'pattern_id', 'reason']);
+    const unknown = Object.keys(req.body).filter(k => !allowedKeys.has(k));
+    if (unknown.length) {
+      return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: `pattern.library.revert does not accept: ${unknown.join(', ')}` });
+    }
+    const patternId = typeof req.body.patternId === 'string'
+      ? req.body.patternId
+      : typeof req.body.pattern_id === 'string' ? req.body.pattern_id : '';
+    const reason = typeof req.body.reason === 'string' ? req.body.reason : '';
+    const actorLabel = decoratedReq(req).__actor?.label || 'Studio UI';
+    return res.json(getPatternStore().revertPatternPromotion(patternId, actorLabel, reason));
+  } catch (error) {
+    return sendPatternRouteError(res, error, 'pattern revert failed');
+  }
+});
+
+app.post("/api/agent/patterns/sync", (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    if (!isPlainRecord(req.body)) {
+      return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: 'pattern.library.sync requires a JSON object body.' });
+    }
+    const allowedKeys = new Set(['schemaVersion', 'exportedAt', 'patterns', 'revisions', 'receipts', 'metrics']);
+    const unknown = Object.keys(req.body).filter(k => !allowedKeys.has(k));
+    if (unknown.length) {
+      return res.status(400).json({ ok: false, code: 'CAPABILITY_INPUT_INVALID', error: `pattern.library.sync does not accept: ${unknown.join(', ')}` });
+    }
+    const actorLabel = decoratedReq(req).__actor?.label || 'Studio UI';
+    return res.json(getPatternStore().importPatternsSnapshot(req.body, actorLabel));
+  } catch (error) {
+    return sendPatternRouteError(res, error, 'pattern sync failed');
+  }
+});
+
 app.post("/api/agent/help/bug-report", (req, res) => {
   try {
     res.set('Cache-Control', 'no-store');
@@ -26685,15 +26893,25 @@ setupDevOrProd().then(() => {
     const parentWatch = watchParentIpc(process.env, process, contract => {
       retireNativePerformanceBroker('disconnect');
       console.error(`[parent-liveness] supervisor reported extension parent loss; shutting down sidecar owned by parent pid ${contract.parentPid}.`);
+      try { patternStore?.close(); patternStore = null; } catch { /* best-effort WAL close */ }
       releaseDiscovery();
       process.exit(0);
     });
     if (parentWatch.active) {
       console.log(`[parent-liveness] watching extension parent pipe (pid ${parentWatch.contract?.parentPid}, mode ${parentWatch.contract?.mode}).`);
     }
-    process.on('exit', () => { parentWatch.release(); releaseDiscovery(); });
+    process.on('exit', () => {
+      parentWatch.release();
+      try { patternStore?.close(); patternStore = null; } catch { /* best-effort WAL close */ }
+      releaseDiscovery();
+    });
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-      process.on(signal, () => { retireNativePerformanceBroker('stopped'); releaseDiscovery(); process.exit(0); });
+      process.on(signal, () => {
+        retireNativePerformanceBroker('stopped');
+        try { patternStore?.close(); patternStore = null; } catch { /* best-effort WAL close */ }
+        releaseDiscovery();
+        process.exit(0);
+      });
     }
     setImmediate(() => {
       try {

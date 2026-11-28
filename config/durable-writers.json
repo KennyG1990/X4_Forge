@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sourceFingerprint": "10072d86e64100a85d70ea9300e272cad3ac08ef513c110771a57a5b11a8aa5f",
+  "sourceFingerprint": "15c63cd1b6e29d4cd928cc3062ec4656b0da54507c53ce48ae43e4328c5d0d8f",
   "policy": "Every raw production filesystem mutation source is count-pinned here. Authoritative files use atomic sibling promotion; stronger tree, archive, append-log, SQLite, retention, ephemeral, and fixture contracts remain explicit exceptions.",
   "writers": [
     {
@@ -790,6 +790,20 @@
       "failureContract": "Check the original physical directory identity before verification and disposal. Refuse a replaced payload or cleanup root. Source and game paths are never cleanup targets."
     },
     {
+      "file": "src/server/patternStore.ts",
+      "calls": {
+        "mkdirSync": 1
+      },
+      "categories": [
+        "sqlite-transaction"
+      ],
+      "owners": [
+        "PatternStore"
+      ],
+      "rationale": "Dedicated durable SQLite WAL Pattern & Optimization Library store under dataPath('forge.db') or X4_PATTERN_DB_PATH, ensuring parent directory exists once on store open while delegating all state mutations to SQLite IMMEDIATE WAL transactions.",
+      "failureContract": "Directory creation, driver load, schema, portability, or SQLite constraint errors fail closed and never clobber existing rows or sibling forge.db metadata."
+    },
+    {
       "file": "src/server/projectCheckSetup.ts",
       "calls": {
         "mkdirSync": 1,
@@ -1208,6 +1222,24 @@
       "statementRuns": 0,
       "execCalls": 10,
       "pragmaCalls": 4
+    },
+    {
+      "file": "src/server/patternStore.ts",
+      "category": "sqlite-transaction",
+      "owners": [
+        "PatternStore.constructor",
+        "PatternStore.seedDefaults",
+        "PatternStore.recordPatternCandidate",
+        "PatternStore.recordPatternReceipt",
+        "PatternStore.revertPatternPromotion",
+        "PatternStore.importPatternsSnapshot"
+      ],
+      "failureContract": "Shares the 4-table normalized SQLite WAL schema (patterns, pattern_revisions, pattern_receipts, pattern_metrics) with Rust x4-serve using journal_mode=WAL, foreign_keys=ON, busy_timeout=5000, and IMMEDIATE transactions. Builtin canonical seeds use INSERT OR IGNORE and preserve sibling meta.schema_version; immutable canonical/superseded candidate overwrites refuse with 409; snapshot imports validate all FK references in two passes and roll back atomically on any 400 error.",
+      "mutationStatements": 28,
+      "transactionCalls": 5,
+      "statementRuns": 20,
+      "execCalls": 1,
+      "pragmaCalls": 3
     }
   ]
 }

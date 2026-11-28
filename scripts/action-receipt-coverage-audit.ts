@@ -807,6 +807,8 @@ function deriveAuthorityScopes(
 const AUDIT_WRITE_ONLY_SURFACES = new Set([
   'filesystem-writer:src/lib/actionReceiptStore.ts',
   'filesystem-writer:src/lib/validationDelta.ts',
+  'filesystem-writer:src/server/patternStore.ts',
+  'sqlite:src/server/patternStore.ts',
   'host-store:vscode-extension/src/propertyCorrectionReceipt.ts',
 ]);
 

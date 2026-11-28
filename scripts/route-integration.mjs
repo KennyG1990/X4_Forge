@@ -816,7 +816,9 @@ async function main() {
     'expression.check', 'expression.inspect', 'expression.suggest', 'extensions.conflicts.analyze', 'extensions.dependencies.analyze', 'extensions.file.read', 'extensions.overrides.analyze',
     'files.delete', 'files.delete.dir', 'files.inventory.read', 'files.list', 'files.read', 'files.restore', 'files.scaffold', 'files.write',
     'help.bug.report', 'help.knowledge.read', 'history.list', 'history.raw.read', 'history.revert',
-    'patch.audit.read', 'patch.base.read', 'patch.diff.simulate', 'patch.readiness.analyze', 'patch.targets.list', 'patch.xpath.complete', 'patch.xpath.synthesize', 'performance.collect', 'performance.native.collect', 'performance.native.read', 'performance.native.stop',
+    'patch.audit.read', 'patch.base.read', 'patch.diff.simulate', 'patch.readiness.analyze', 'patch.targets.list', 'patch.xpath.complete', 'patch.xpath.synthesize',
+    'pattern.library.export', 'pattern.library.receipt', 'pattern.library.record', 'pattern.library.revert', 'pattern.library.search', 'pattern.library.sync',
+    'performance.collect', 'performance.native.collect', 'performance.native.read', 'performance.native.stop',
     'performance.profile', 'performance.read', 'project.ai.navigation', 'project.brief.read', 'project.md.navigation', 'project.md.rename', 'project.proof.read', 'project.symbols.search', 'project.validate', 'project.xml.references', 'readiness.read',
     'reference.aiscripts.read', 'reference.coverage.read', 'reference.file.read', 'reference.galaxy.read', 'reference.manifest.list', 'reference.objects.search', 'reference.override.orders.read', 'reference.status.read', 'reference.suggest',
     'release.artifact.verify', 'release.nexus.prepare', 'release.steam.adopt', 'release.steam.prepare', 'release.steam.verify',
@@ -1462,10 +1464,10 @@ async function main() {
   JSON.stringify({ public: publicEffective.json, bogus: bogusEffective.json, studio: { actor: studioEffective.json?.actor, ids: effectiveIds(studioEffective) } }));
   for (const [name, response, scope, expectedIds] of [
     ['read', readEffective, 'read', ['ai.usage.read', 'contracts.derive', 'contracts.glue.preview', 'contracts.registry.read', 'diagnostics.quick.fixes', 'expression.check', 'expression.inspect', 'expression.suggest', 'extensions.conflicts.analyze', 'extensions.dependencies.analyze', 'extensions.file.read', 'extensions.overrides.analyze', 'help.bug.report', 'help.knowledge.read', 'history.list', 'history.raw.read',
-      'patch.audit.read', 'patch.base.read', 'patch.diff.simulate', 'patch.targets.list', 'patch.xpath.complete', 'patch.xpath.synthesize', 'performance.collect', 'performance.profile', 'performance.read', 'project.brief.read', 'project.proof.read', 'project.symbols.search', 'project.xml.references', 'readiness.read',
+      'patch.audit.read', 'patch.base.read', 'patch.diff.simulate', 'patch.targets.list', 'patch.xpath.complete', 'patch.xpath.synthesize', 'pattern.library.export', 'pattern.library.search', 'performance.collect', 'performance.profile', 'performance.read', 'project.brief.read', 'project.proof.read', 'project.symbols.search', 'project.xml.references', 'readiness.read',
       'reference.aiscripts.read', 'reference.coverage.read', 'reference.file.read', 'reference.galaxy.read', 'reference.manifest.list', 'reference.objects.search', 'reference.override.orders.read', 'reference.status.read', 'reference.suggest', 'release.artifact.verify', 'rules.suppression.prepare',
       'runtime.bridge.read', 'runtime.control.read', 'runtime.cue.telemetry', 'runtime.debug.read', 'runtime.gamelog.read', 'runtime.health.read', 'runtime.log.diagnose', 'runtime.probe.preview', 'runtime.state.read', 'schema.domain.inspect', 'schema.domains.list', 'schema.element.explain', 'session.lease.read', 'studio.preferences.read', 'text.lookup', 'ui.lua.preview', 'ui.lua.snippets.read', 'ui.vanilla.harvest', 'validation.last.read', 'workspace.domain.read', 'workspace.graph.critic', 'workspace.graph.explain', 'workspace.graph.simulate', 'workspace.nodes.diagnose', 'workspace.read', 'workspace.roundtrip.check']],
-    ['write', writeEffective, 'write', ['ai.usage.read', 'contracts.derive', 'contracts.glue.preview', 'contracts.registry.read', 'diagnostics.quick.fixes', 'expression.check', 'expression.inspect', 'expression.suggest', 'extensions.conflicts.analyze', 'extensions.dependencies.analyze', 'extensions.file.read', 'extensions.overrides.analyze', 'help.bug.report', 'help.knowledge.read', 'history.list', 'history.raw.read', 'patch.audit.read', 'patch.base.read', 'patch.diff.simulate', 'patch.targets.list', 'patch.xpath.complete', 'patch.xpath.synthesize', 'project.validate',
+    ['write', writeEffective, 'write', ['ai.usage.read', 'contracts.derive', 'contracts.glue.preview', 'contracts.registry.read', 'diagnostics.quick.fixes', 'expression.check', 'expression.inspect', 'expression.suggest', 'extensions.conflicts.analyze', 'extensions.dependencies.analyze', 'extensions.file.read', 'extensions.overrides.analyze', 'help.bug.report', 'help.knowledge.read', 'history.list', 'history.raw.read', 'patch.audit.read', 'patch.base.read', 'patch.diff.simulate', 'patch.targets.list', 'patch.xpath.complete', 'patch.xpath.synthesize', 'pattern.library.export', 'pattern.library.receipt', 'pattern.library.record', 'pattern.library.revert', 'pattern.library.search', 'pattern.library.sync', 'project.validate',
       'performance.collect', 'performance.profile', 'performance.read', 'project.brief.read', 'project.proof.read', 'project.symbols.search', 'project.xml.references',
       'readiness.read', 'reference.aiscripts.read', 'reference.coverage.read', 'reference.file.read', 'reference.galaxy.read', 'reference.manifest.list', 'reference.objects.search', 'reference.override.orders.read', 'reference.status.read', 'reference.suggest', 'release.artifact.verify', 'rules.suppression.prepare',
       'runtime.bridge.read', 'runtime.control.read', 'runtime.cue.telemetry', 'runtime.debug.read', 'runtime.gamelog.read', 'runtime.health.read', 'runtime.log.diagnose', 'runtime.probe.preview', 'runtime.state.read', 'schema.domain.inspect', 'schema.domains.list', 'schema.element.explain', 'session.lease.manage', 'session.lease.read', 'studio.preferences.read', 'text.lookup', 'ui.lua.preview', 'ui.lua.snippets.read', 'ui.vanilla.harvest', 'validation.last.read', 'workspace.compile', 'workspace.compile.result', 'workspace.domain.read', 'workspace.graph.critic', 'workspace.graph.explain', 'workspace.graph.simulate', 'workspace.nodes.diagnose', 'workspace.read', 'workspace.roundtrip.check']],
@@ -7962,6 +7964,92 @@ async function main() {
         forcedStudioWs: forcedStudioWorkspaceDrycheck.status,
         forceRelease: studioForceRelease.status,
         afterRelease: leaseAfterForceRelease.json?.driverLease?.held,
+      }));
+  }
+
+  // --- UI-P8B: shared SQLite WAL pattern library HTTP routes & RBAC ---
+  {
+    const statelessPatternOpts = { workspaceId: '', operationId: null };
+    const patternSearchRes = await req('GET', '/api/agent/patterns', readKey, undefined, statelessPatternOpts);
+    capabilityResponses.set('pattern.library.search', patternSearchRes);
+
+    const patternReadDeniedRecord = await req('POST', '/api/agent/patterns/record', readKey, {
+      id: 'pat_route_int_denied',
+      domain: 'md',
+      title: 'Read Scope Denied',
+      intentSignature: 'md.denied',
+      snippetBody: '<cue name="Denied"/>',
+    }, statelessPatternOpts);
+    const patternInvalidDomain = await req('GET', '/api/agent/patterns?domain=bogus', readKey, undefined, statelessPatternOpts);
+
+    const patternRecordRes = await req('POST', '/api/agent/patterns/record', writeKey, {
+      id: 'pat_route_int_kill',
+      domain: 'md',
+      title: 'Route Integration Scoped Kill Listener',
+      intentSignature: 'md.group.kill_listener',
+      snippetBody: '<cue name="RouteInt_Kill" namespace="this"><conditions><event_object_destroyed group="$Watched"/></conditions></cue>',
+      antiPatternBody: 'old route-int polling',
+      staticClean: true,
+    }, statelessPatternOpts);
+    capabilityResponses.set('pattern.library.record', patternRecordRes);
+
+    const patternReceiptRes = await req('POST', '/api/agent/patterns/receipt', writeKey, {
+      patternId: 'pat_route_int_kill',
+      modId: 'x4_route_int',
+      sourceHash: 'route_int_h1',
+      staticClean: true,
+      gameSessionId: 'gs_ri_1',
+      debugLogClean: true,
+      metrics: { pitfallCount: 0, pollingTimerCount: 0, runtimeCostMs: 0.1 },
+    }, statelessPatternOpts);
+    capabilityResponses.set('pattern.library.receipt', patternReceiptRes);
+
+    const patternRevertRes = await req('POST', '/api/agent/patterns/revert', writeKey, {
+      patternId: 'pat_route_int_kill',
+      reason: 'route-integration rollback check',
+    }, statelessPatternOpts);
+    capabilityResponses.set('pattern.library.revert', patternRevertRes);
+
+    const patternExportRes = await req('GET', '/api/agent/patterns/export', readKey, undefined, statelessPatternOpts);
+    capabilityResponses.set('pattern.library.export', patternExportRes);
+
+    const patternSyncRes = await req('POST', '/api/agent/patterns/sync', writeKey, patternExportRes.json, statelessPatternOpts);
+    capabilityResponses.set('pattern.library.sync', patternSyncRes);
+
+    ok('pattern_library_routes_enforce_rbac_lifecycle_and_sync',
+      patternSearchRes.status === 200
+        && patternSearchRes.json?.count === 9
+        && patternReadDeniedRecord.status === 403
+        && patternInvalidDomain.status === 400
+        && patternRecordRes.status === 200
+        && patternRecordRes.json?.pattern?.status === 'verified_static'
+        && patternReceiptRes.status === 200
+        && patternReceiptRes.json?.promotedTo === 'canonical'
+        && Array.isArray(patternReceiptRes.json?.supersededPatternIds)
+        && patternReceiptRes.json.supersededPatternIds.includes('kill_capture_group')
+        && patternRevertRes.status === 200
+        && Array.isArray(patternRevertRes.json?.restoredIncumbentIds)
+        && patternRevertRes.json.restoredIncumbentIds.includes('kill_capture_group')
+        && patternExportRes.status === 200
+        && patternExportRes.json?.schemaVersion === 'x4forge.pattern-library.v1'
+        && Array.isArray(patternExportRes.json?.patterns)
+        && patternExportRes.json.patterns.length >= 10
+        && patternSyncRes.status === 200
+        && patternSyncRes.json?.mergedPatterns === 0
+        && Number(patternSyncRes.json?.skippedPatterns) >= 10,
+      JSON.stringify({
+        search: patternSearchRes.status,
+        count: patternSearchRes.json?.count,
+        readDenied: patternReadDeniedRecord.status,
+        badDomain: patternInvalidDomain.status,
+        recordStatus: patternRecordRes.json?.pattern?.status,
+        promotedTo: patternReceiptRes.json?.promotedTo,
+        superseded: patternReceiptRes.json?.supersededPatternIds,
+        restored: patternRevertRes.json?.restoredIncumbentIds,
+        exportSchema: patternExportRes.json?.schemaVersion,
+        exportCount: patternExportRes.json?.patterns?.length,
+        syncMerged: patternSyncRes.json?.mergedPatterns,
+        syncSkipped: patternSyncRes.json?.skippedPatterns,
       }));
   }
 
