@@ -55,7 +55,7 @@ export async function runForgeCapabilitiesSelftest(): Promise<{ pass: boolean; c
 
   const validationErrors = validateForgeCapabilityRegistry();
   check('registry invariants', validationErrors.length === 0, validationErrors.join(' | ') || undefined);
-  check('bounded non-native registry', FORGE_CAPABILITIES.filter(capability => !capability.id.startsWith('performance.native.')).length === 110, `count=${FORGE_CAPABILITIES.length}`);
+  check('bounded non-native registry', FORGE_CAPABILITIES.filter(capability => !capability.id.startsWith('performance.native.')).length === 116, `count=${FORGE_CAPABILITIES.length}`);
   const driverLeaseSelftest = runDriverLeaseSelftest();
   check('driverLease TTL, CAS, and owner override selftest', driverLeaseSelftest.passed === 16, `passed=${driverLeaseSelftest.passed}`);
   const knowledgeSelftest = runForgeKnowledgeSelftest();

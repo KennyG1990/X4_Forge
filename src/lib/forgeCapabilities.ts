@@ -2650,7 +2650,7 @@ export const FORGE_CAPABILITIES = [
       required: ['schemaVersion', 'patterns'],
       properties: {
         schemaVersion: { type: 'string', maxLength: 64, description: 'Snapshot schema identifier (x4forge.pattern-library.v1).' },
-        exportedAt: { type: 'string', maxLength: 64, description: 'Optional ISO-8601 snapshot timestamp.' },
+        exportedAt: { type: 'string', maxLength: 64, description: 'Optional ISO-8601 snapshot creation instant.' },
         patterns: { type: 'array', items: { type: 'object', additionalProperties: true } },
         revisions: { type: 'array', items: { type: 'object', additionalProperties: true } },
         receipts: { type: 'array', items: { type: 'object', additionalProperties: true } },
