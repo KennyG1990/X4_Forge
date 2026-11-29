@@ -1178,4 +1178,119 @@ end`;
   assert.ok(payloadRes.findings.some(f => f.code === 'md_lua.payload_writer_unverified'));
 });
 
+check('emit-local-record-holder-and-direct-call-sender-controls', () => {
+  const ncmLua = `local ncmRequest
+local function ncmFinish(ok, val)
+  local request = ncmRequest
+  ncmRequest = nil
+  if request and request.done then request.done(ok, val) end
+end
+local function ncmSend(request)
+  request.sent = 1
+  request.reading = false
+  if request.tx then
+    SendParts(function(frame)
+      AddUITriggeredEvent("ForgeLab", request.control, frame)
+    end)
+  else
+    pcall(AddUITriggeredEvent, "ForgeLab", request.control, request.payload)
+  end
+  if ncmRequest == request then return end
+end
+local function ncmStart(control, payload, done)
+  ncmRequest = { control = control, payload = payload, done = done, tx = payload.tx }
+  ncmSend(ncmRequest)
+end
+local function ncmPoll()
+  local request = ncmRequest
+  if not request then return end
+  request.retried = true
+  ncmSend(request)
+end
+ncmStart("probe", { tx = 1 })
+ncmStart("on", {})
+ncmFinish(true, 1)
+ncmPoll()`;
+  const okRes = finiteCase(ncmLua, [['ForgeLab', 'on']], false);
+  assert.equal(okRes.summary.luaEmitUnverified, 0);
+  assert.equal(okRes.mdLua.emitCoverage.exact, 2);
+  assert.deepEqual(listenerErrors(okRes), []);
+
+  const missing = finiteCase(ncmLua.replace('ncmStart("on"', 'ncmStart("missing_ncm_ctl"'), [['ForgeLab', 'on']], false);
+  assert.equal(missing.summary.luaEmitUnverified, 0);
+  assert.equal(missing.mdLua.emitCoverage.exact, 2);
+  assert.deepEqual(listenerErrors(missing), [['ForgeLab.missing_ncm_ctl', 'error'], ['ForgeLab.missing_ncm_ctl', 'error']]);
+
+  for (const negLua of [
+    ncmLua.replace('request.sent = 1', 'request.control = dynCtl'),
+    ncmLua.replace('ncmFinish(true, 1)', 'ncmRequest.control = dynCtl'),
+    ncmLua.replace('ncmFinish(true, 1)', 'Mutate(ncmRequest)'),
+    ncmLua.replace('ncmFinish(true, 1)', 'local leaked = flag and ncmRequest\nleaked.control = dynCtl'),
+    ncmLua.replace('ncmStart("on", {})', 'ncmStart(dynCtl, {})'),
+    ncmLua.replace('ncmPoll()', 'ncmPoll()\nncmSend(otherReq)'),
+  ]) {
+    const negRes = finiteCase(negLua, [['ForgeLab', 'on']], false);
+    assert.ok(negRes.summary.luaEmitUnverified >= 1, negLua.slice(-60));
+  }
+});
+
+check('emit-cross-file-qualified-lookup-and-tuple-tables', () => {
+  const singleFileTupleAndDirect = `local A = ForgeMod or {}
+A.DEBUG_RUN_EVT = { Census = { "probe", { go = "1" } }, News = { "on", {} } }
+A.DIRECT_EVT = { a = "probe", b = "off" }
+function A.Run(name, key)
+  if A.DEBUG_RUN_EVT[tostring(name)] ~= nil then
+    local ev = A.DEBUG_RUN_EVT[tostring(name)]
+    pcall(AddUITriggeredEvent, "ForgeLab", ev[1], ev[2])
+  end
+  local ctl = A.DIRECT_EVT[key]
+  if ctl then AddUITriggeredEvent("ForgeLab", ctl, {}) end
+end`;
+  const sfRes = finiteCase(singleFileTupleAndDirect);
+  assert.equal(sfRes.summary.luaEmitUnverified, 0);
+  assert.equal(sfRes.mdLua.emitCoverage.exact, 2);
+  assert.deepEqual(listenerErrors(sfRes), []);
+
+  const sfMissing = finiteCase(singleFileTupleAndDirect.replace('"on"', '"missing_tuple_ctl"'));
+  assert.equal(sfMissing.summary.luaEmitUnverified, 0);
+  assert.deepEqual(listenerErrors(sfMissing), [['ForgeLab.missing_tuple_ctl', 'error']]);
+
+  const defsLua = 'ForgeCross = ForgeCross or {}\nForgeCross.DEBUG_RUN_EVT = { First = { "probe", {} }, Second = { "on", {} } }';
+  const callerLua = 'local M = ForgeCross or {}\nfunction M.Fire(k)\n  local ev = M.DEBUG_RUN_EVT[k]\n  pcall(AddUITriggeredEvent, "ForgeLab", ev[1], ev[2])\nend';
+  const crossProject = (extraLua?: string, callerOverride = callerLua) => {
+    const p = project('');
+    p.files = p.files.filter(f => f.path !== 'ui/lab.lua');
+    p.files.push({ path: 'ui/defs.lua', kind: 'lua', content: defsLua });
+    p.files.push({ path: 'ui/caller.lua', kind: 'lua', content: callerOverride });
+    if (extraLua) p.files.push({ path: 'ui/other.lua', kind: 'lua', content: extraLua });
+    p.files.push({ path: 'md/finite.xml', kind: 'md', content: '<mdscript name="Finite"><cues><cue name="On"><conditions><event_ui_triggered screen="\'ForgeLab\'" control="\'on\'"/></conditions></cue></cues></mdscript>' });
+    return validateProjectCrossFile(p);
+  };
+  const cfOk = crossProject();
+  assert.equal(cfOk.summary.luaEmitUnverified, 0);
+  assert.equal(cfOk.mdLua.emitCoverage.exact, 1);
+  assert.deepEqual(listenerErrors(cfOk), []);
+
+  for (const [label, extra, callerOverride] of [
+    ['second-def', 'ForgeCross.DEBUG_RUN_EVT = { X = { dyn, {} } }', callerLua],
+    ['index-mutation', 'ForgeCross.DEBUG_RUN_EVT[k] = { dyn, {} }', callerLua],
+    ['root-rebind', 'ForgeCross = {}', callerLua],
+    ['table-escape', 'Mutate(ForgeCross.DEBUG_RUN_EVT)', callerLua],
+    ['row-mutate', undefined, callerLua.replace('pcall(', 'ev[1] = dyn\npcall(')],
+    ['row-escape', undefined, callerLua.replace('pcall(', 'Mutate(ev)\npcall(')],
+  ] as Array<[string, string | undefined, string]>) {
+    const res = crossProject(extra, callerOverride);
+    assert.equal(res.summary.luaEmitUnverified, 1, label);
+    assert.ok(res.mdLua.emitCoverage.files.some(f => f.reasons.includes('dynamic-arguments')), label);
+  }
+
+  const orderBad = analyze('local A = ForgeOrder or {}\npcall(AddUITriggeredEvent, "ForgeLab", A.MAP[k], {})\nA.MAP = { a = "probe" }');
+  assert.equal(orderBad.summary.luaEmitUnverified, 1);
+
+  const taintedRes = analyze('local A = ForgeTaint or {}\nA.MAP = { a = "日本" }\nfunction A.Fire(k) pcall(AddUITriggeredEvent, "ForgeLab", A.MAP[k], {}) end');
+  assert.equal(taintedRes.summary.luaEmitUnverified, 1);
+  assert.ok(taintedRes.mdLua.emitCoverage.files.some(f => f.reasons.includes('source-encoding')));
+  assert.ok(taintedRes.mdLua.emitCoverage.files.every(f => !f.reasons.includes('dynamic-arguments')));
+});
+
 console.log(JSON.stringify({pass:true,total:checks.length,checks}));
