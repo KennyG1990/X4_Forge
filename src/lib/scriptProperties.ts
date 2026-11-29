@@ -129,7 +129,7 @@ export interface ScriptPropertyCorrection {
 }
 
 export interface ScriptPropertyFinding {
-  code: 'scriptproperty.unknown' | 'scriptproperty.requires_subselector' | 'scriptproperty.unresolved_type';
+  code: 'scriptproperty.unknown' | 'scriptproperty.requires_subselector' | 'scriptproperty.unresolved_type' | 'scriptproperty.non_blackboard_variable';
   severity: 'warning' | 'info';
   /** the full chain as written, e.g. "$station.controlentity" */
   chain: string;
@@ -1074,11 +1074,26 @@ function collectXmlIsClassGuardSpans(xml: string, root: Element | null, index: S
         continue;
       }
       if (child.tagName === 'set_value' && child.children.length === 0
-        && /^\$[A-Za-z_]\w*$/.test(child.getAttribute('name') ?? '')
         && !child.hasAttribute('operation')) {
+        const targetName = child.getAttribute('name') ?? '';
+        if (/^\$[A-Za-z_]\w*$/.test(targetName)) {
+          pushAttributeSpan(child.getAttributeNode('exact'), guard);
+          if (rootVarLower && targetName.trim().toLowerCase() === rootVarLower) break;
+          continue;
+        }
+        // Writing to a dotted target inside the guard uses the narrowed type on this
+        // statement itself, then stops narrowing for subsequent siblings.
+        pushAttributeSpan(child.getAttributeNode('name'), guard);
         pushAttributeSpan(child.getAttributeNode('exact'), guard);
-        if (rootVarLower && child.getAttribute('name')?.trim().toLowerCase() === rootVarLower) break;
-        continue;
+        break;
+      }
+      if (child.tagName === 'remove_value' && child.children.length === 0) {
+        pushAttributeSpan(child.getAttributeNode('name'), guard);
+        break;
+      }
+      if (child.tagName === 'do_if') {
+        pushAttributeSpan(child.getAttributeNode('value'), guard);
+        break;
       }
       if (child.tagName === 'substitute_text' && /^\$[A-Za-z_]\w*$/.test(child.getAttribute('text') ?? '')) {
         const children = Array.from(child.children);
@@ -1277,8 +1292,13 @@ export function lintScriptPropertyChains(xml: string, index: ScriptPropertyIndex
   if (!index.loaded) return [];
   const hasIsClass = xml.includes('.isclass.');
   const needsCueRootCheck = /\b[A-Z]\w*\./.test(xml) && xml.includes('<cue');
-  const scriptRoot = (hasIsClass || needsCueRootCheck) ? parseScriptDocumentRoot(xml) : null;
+  const blackboard = createBlackboardClassifier(index.model);
+  const needsBlackboardCheck = Boolean(blackboard && /\.\$[A-Za-z_]/.test(xml));
+  const scriptRoot = (hasIsClass || needsCueRootCheck || needsBlackboardCheck) ? parseScriptDocumentRoot(xml) : null;
   const declaredCueNames = needsCueRootCheck ? collectDeclaredMdCueNames(scriptRoot) : undefined;
+  const provenNonBlackboardVars = (needsBlackboardCheck && blackboard)
+    ? collectProvenNonBlackboardVariables(scriptRoot, index, blackboard.isNonBlackboardComponent)
+    : undefined;
   const guardedReads = hasIsClass ? collectXmlIsClassGuardSpans(xml, scriptRoot, index) : [];
   const correctionSpans: { start: number; end: number }[] = [];
   const isClassAttrSpans: { start: number; end: number }[] = [];
@@ -1296,7 +1316,10 @@ export function lintScriptPropertyChains(xml: string, index: ScriptPropertyIndex
     guardedReads.push(...collectConjunctionIsClassGuards(masked.slice(attr.start, attr.end), attr.start, index));
   }
   if (guardedReads.length > 1) guardedReads.sort((a, b) => a.start - b.start || a.end - b.end);
-  return lintPropertyChains(xml, masked, index, opts, guardedReads, correctionSpans, declaredCueNames);
+  return lintPropertyChains(
+    xml, masked, index, opts, guardedReads, correctionSpans, declaredCueNames,
+    blackboard?.isNonBlackboardComponent, provenNonBlackboardVars,
+  );
 }
 
 export function lintScriptPropertyExpression(expression: string, index: ScriptPropertyIndex, opts?: ScriptPropertyOptions): ScriptPropertyFinding[] {
@@ -1304,12 +1327,236 @@ export function lintScriptPropertyExpression(expression: string, index: ScriptPr
   const masked = expression.replace(/'(?:\\[\s\S]|[^'\\])*'|"(?:\\[\s\S]|[^"\\])*"/g,
     literal => literal.replace(/[^\r\n]/g, ' '));
   const conjunctionGuards = collectConjunctionIsClassGuards(masked, 0, index);
-  return lintPropertyChains(expression, masked, index, opts, conjunctionGuards);
+  const blackboard = createBlackboardClassifier(index.model);
+  return lintPropertyChains(
+    expression, masked, index, opts, conjunctionGuards, [], undefined, blackboard?.isNonBlackboardComponent,
+  );
+}
+
+interface BlackboardClassifier {
+  isNonBlackboardComponent: (datatype: string) => boolean;
+}
+
+const SINGLE_COMPONENT_PRODUCER_TAGS: Readonly<Record<string, string>> = {
+  find_ship: 'ship',
+  create_ship: 'ship',
+  find_station: 'station',
+  create_station: 'station',
+  find_sector: 'sector',
+  find_zone: 'zone',
+  find_cluster: 'cluster',
+  find_gate: 'gate',
+  find_highway: 'highway',
+  find_module: 'module',
+  find_dockingbay: 'dockingbay',
+  find_object: 'object',
+  create_object: 'object',
+};
+
+const BLACKBOARD_MUTATING_VAR_ATTRS = ['name', 'result', 'groupname', 'valuename', 'counter', 'destination'] as const;
+
+function modelHasBlackboardMetadata(model: ScriptPropertyModel): boolean {
+  const entity = model.datatypes.get('entity');
+  const table = model.datatypes.get('table');
+  return Boolean(
+    entity?.properties.some(property => /^\$/.test(property.name))
+    && table?.properties.some(property => /^\$/.test(property.name)),
+  );
+}
+
+function createBlackboardClassifier(model: ScriptPropertyModel): BlackboardClassifier | null {
+  if (!modelHasBlackboardMetadata(model)) return null;
+  const children = new Map<string, string[]>();
+  for (const [name, entry] of model.datatypes) {
+    if (!entry.parent) continue;
+    const list = children.get(entry.parent) || [];
+    list.push(name);
+    children.set(entry.parent, list);
+  }
+  const hasDollarSelfOrAncestor = (datatype: string): boolean => {
+    let current: string | undefined = datatype.toLowerCase();
+    const seen = new Set<string>();
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      const entry = model.datatypes.get(current);
+      if (!entry) break;
+      if (entry.properties.some(property => /^\$/.test(property.name))) return true;
+      current = entry.parent;
+    }
+    return false;
+  };
+  const canHaveDollarCache = new Map<string, boolean>();
+  const canHaveVariableProperty = (datatype: string, visited = new Set<string>()): boolean => {
+    const key = datatype.toLowerCase();
+    const cached = canHaveDollarCache.get(key);
+    if (cached !== undefined) return cached;
+    if (visited.has(key)) return false;
+    visited.add(key);
+    let allowed = hasDollarSelfOrAncestor(key);
+    if (!allowed) {
+      for (const child of children.get(key) || []) {
+        if (canHaveVariableProperty(child, visited)) {
+          allowed = true;
+          break;
+        }
+      }
+    }
+    canHaveDollarCache.set(key, allowed);
+    return allowed;
+  };
+  const nonBlackboardCache = new Map<string, boolean>();
+  return {
+    isNonBlackboardComponent(datatype: string): boolean {
+      const key = datatype.toLowerCase();
+      const cached = nonBlackboardCache.get(key);
+      if (cached !== undefined) return cached;
+      const result = datatypeRootAncestor(model, key) === 'component' && !canHaveVariableProperty(key);
+      nonBlackboardCache.set(key, result);
+      return result;
+    },
+  };
+}
+
+function resolveStaticChainDatatypes(expression: string, index: ScriptPropertyIndex): string[] | null {
+  const normalized = expression.trim();
+  if (!normalized) return null;
+  const parsed = parseExpressionChains(normalized).find(chain => chain.start === 0 && chain.end === normalized.length);
+  if (!parsed || !parsed.segments.length) return null;
+  const rootLower = parsed.root.name;
+  const isVar = parsed.root.raw.startsWith('$');
+  let states: PathState[];
+  let firstSegment = 0;
+  if (isVar || UNTYPED_ROOTS.has(rootLower)) {
+    states = variablePathContexts(parsed.root.raw, index).map(context => ({ kind: 'context' as const, context }));
+  } else {
+    const keywordEntry = index.model.keywords.get(rootLower);
+    if (!keywordEntry) return null;
+    if (keywordEntry.dynamic) {
+      const dt = String(keywordEntry.dynamicResultType || '').toLowerCase();
+      if (!dt || !index.model.datatypes.has(dt)) return null;
+      firstSegment = 1;
+      states = [{ kind: 'context', context: { kind: 'datatype', name: dt } }];
+    } else if (!keywordEntry.heads.size) {
+      const lookup = literalKeywordLookup(index, rootLower, parsed.segments);
+      if (!lookup) return null;
+      firstSegment = lookup.consumed;
+      states = lookup.states;
+    } else {
+      states = [{ kind: 'context', context: { kind: 'keyword', name: rootLower } }];
+    }
+  }
+  const headCache = new Map<string, PropertyHeadLookup>();
+  let chain = parsed.root.raw + parsed.segments.slice(0, firstSegment).map(s => `.${s.raw}`).join('');
+  for (let i = firstSegment; i < parsed.segments.length; i++) {
+    const segment = parsed.segments[i];
+    chain += `.${segment.raw}`;
+    if (segment.kind !== 'property') return null;
+    states = advancePathStates(index, states, segment, chain, segment.start, headCache);
+    if (!states.length) return null;
+  }
+  const types: string[] = [];
+  for (const state of states) {
+    if (state.kind !== 'context' || state.context.kind !== 'datatype') return null;
+    if (!types.includes(state.context.name)) types.push(state.context.name);
+  }
+  return types.length ? types : null;
+}
+
+function collectProvenNonBlackboardVariables(
+  root: Element | null,
+  index: ScriptPropertyIndex,
+  isNonBlackboardComponent: (datatype: string) => boolean,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!root || root.namespaceURI || (root.tagName !== 'mdscript' && root.tagName !== 'aiscript')) return out;
+  const bindings = new Map<string, Set<string>>();
+  const addBinding = (rawVar: string, datatype: string) => {
+    const match = /^\$[A-Za-z_]\w*$/.exec(rawVar.trim());
+    if (!match) return;
+    const key = match[0].toLowerCase();
+    const set = bindings.get(key) || new Set<string>();
+    set.add(datatype);
+    bindings.set(key, set);
+  };
+  const elements = root.getElementsByTagName('*');
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (el.namespaceURI) continue;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'param' && el.parentElement?.tagName.toLowerCase() === 'params') {
+      const pname = (el.getAttribute('name') || '').trim();
+      const ptype = (el.getAttribute('type') || '').trim().toLowerCase();
+      if (pname) addBinding(`$${pname}`, ptype && index.model.datatypes.has(ptype) ? ptype : 'UNKNOWN');
+      continue;
+    }
+    const producedType = SINGLE_COMPONENT_PRODUCER_TAGS[tag];
+    if (producedType) {
+      const target = el.getAttribute('name') || '';
+      const multiple = /^(?:true|1)$/i.test((el.getAttribute('multiple') || '').trim());
+      if (target) addBinding(target, multiple ? 'list' : producedType);
+      const groupTarget = el.getAttribute('groupname') || '';
+      if (groupTarget) addBinding(groupTarget, 'UNKNOWN');
+      continue;
+    }
+    if (tag === 'set_value') {
+      const target = el.getAttribute('name') || '';
+      if (target && /^\$[A-Za-z_]\w*$/.test(target.trim())) {
+        const exact = (el.getAttribute('exact') || '').trim();
+        const resolved = exact ? resolveStaticChainDatatypes(exact, index) : null;
+        if (resolved?.length) {
+          for (const dt of resolved) addBinding(target, dt);
+        } else {
+          addBinding(target, 'UNKNOWN');
+        }
+      }
+      continue;
+    }
+    for (const attr of BLACKBOARD_MUTATING_VAR_ATTRS) {
+      const val = el.getAttribute(attr);
+      if (val && /^\$[A-Za-z_]\w*$/.test(val.trim())) {
+        addBinding(val, 'UNKNOWN');
+      }
+    }
+  }
+  for (const [varLower, types] of bindings) {
+    if (!types.size) continue;
+    const list = [...types];
+    if (list.every(dt => dt !== 'UNKNOWN' && isNonBlackboardComponent(dt))) {
+      out.set(varLower, list[0]);
+    }
+  }
+  return out;
+}
+
+function buildNonBlackboardVariableFinding(
+  position: PropertyPosition,
+  chain: string,
+  segment: string,
+  root: string | undefined,
+  datatype: string,
+  confidence: NonNullable<ScriptPropertyFinding['typeContext']>['confidence'],
+  opts?: ScriptPropertyOptions,
+): ScriptPropertyFinding {
+  const ctx: NonNullable<ScriptPropertyFinding['typeContext']> = { datatype, confidence };
+  return {
+    code: 'scriptproperty.non_blackboard_variable',
+    severity: 'warning',
+    chain,
+    segment,
+    root,
+    filePath: opts?.filePath,
+    ...position,
+    typeContext: ctx,
+    suggestions: [],
+    detail: `"${segment}" (in ${chain}${opts?.filePath ? `, ${opts.filePath}` : ''}) accesses a $<variable> blackboard property${propertyTypeLabel(ctx)}. X4's scriptproperties.xml declares $<variable> blackboards on entity/cue/table/order receivers, not "${datatype}" components (writes emit "Failed to set component.{...}.${segment}" and reads evaluate to null). Store entity state on this.$var (in AI scripts), $ship.pilot.$var / $station.controlentity.default.$var / player.entity.$var, or a cue/state table keyed by the component ($StateTable.{$component}).`,
+  };
 }
 
 function lintPropertyChains(source: string, masked: string, index: ScriptPropertyIndex, opts?: ScriptPropertyOptions,
   guardedReads: IsClassGuardSpan[] = [], correctionSpans: { start: number; end: number }[] = [],
   declaredCueNames?: ReadonlySet<string>,
+  isNonBlackboardComponent?: (datatype: string) => boolean,
+  provenNonBlackboardVars?: ReadonlyMap<string, string>,
 ): ScriptPropertyFinding[] {
   const out: ScriptPropertyFinding[] = [];
   let attributeIndex = 0;
@@ -1363,6 +1610,44 @@ function lintPropertyChains(source: string, masked: string, index: ScriptPropert
     for (let segmentIndex = firstSegment; segmentIndex < parsed.segments.length; segmentIndex++) {
       const segment = parsed.segments[segmentIndex];
       chain += `.${segment.raw}`;
+      if (isNonBlackboardComponent && segment.kind === 'variable-selector') {
+        const guardedRootVar = isVar && segmentIndex === 0
+          ? activeGuards.find(guard => guard.receiverChainLower === rootLower)
+          : undefined;
+        if (guardedRootVar) {
+          if (isNonBlackboardComponent(guardedRootVar.targetDatatype)) {
+            pushFinding(out, buildNonBlackboardVariableFinding(
+              locate(segment.start), chain, segment.raw, findingRoot, guardedRootVar.targetDatatype, 'guarded', opts,
+            ));
+            stopQuietly = true;
+            break;
+          }
+          // An explicit isclass.* guard establishing an entity-capable subtype (e.g. npc)
+          // overrides any broader non-entity file binding.
+        } else {
+          const allContextDatatypes = states.length > 0 && states.every(state =>
+            state.kind === 'context'
+            && state.context.kind === 'datatype'
+            && isNonBlackboardComponent(state.context.name));
+          if (allContextDatatypes) {
+            const receiverDatatype = (states[0] as Extract<PathState, { kind: 'context' }>).context.name;
+            const confidence = narrowedGuard && segmentIndex === narrowedGuard.atSegmentIndex + 1 ? 'guarded' : 'declared';
+            pushFinding(out, buildNonBlackboardVariableFinding(
+              locate(segment.start), chain, segment.raw, findingRoot, receiverDatatype, confidence, opts,
+            ));
+            stopQuietly = true;
+            break;
+          }
+          const provenDt = isVar && segmentIndex === 0 ? provenNonBlackboardVars?.get(rootLower) : undefined;
+          if (provenDt) {
+            pushFinding(out, buildNonBlackboardVariableFinding(
+              locate(segment.start), chain, segment.raw, findingRoot, provenDt, 'hint', opts,
+            ));
+            stopQuietly = true;
+            break;
+          }
+        }
+      }
       const isDynamic = segment.kind !== 'property';
       const nextStates = advancePathStates(index, states, segment, chain, segment.start, headCache);
 
@@ -1543,7 +1828,9 @@ function propertyTypeLabel(context: NonNullable<ScriptPropertyFinding['typeConte
 }
 
 export function formatScriptPropertyFinding(finding: ScriptPropertyFinding): string {
-  if (finding.code === 'scriptproperty.unresolved_type') return finding.detail;
+  if (finding.code === 'scriptproperty.unresolved_type' || finding.code === 'scriptproperty.non_blackboard_variable') {
+    return finding.detail;
+  }
   const context = finding.typeContext ? propertyTypeLabel(finding.typeContext) : '';
   return `Property chain "${finding.chain}": segment "${finding.segment}"${context} — ${finding.suggestions.length
     ? `did you mean ${finding.suggestions.slice(0, 3).join(', ')}?` : 'unknown in scriptproperties.xml.'}`;
@@ -2227,6 +2514,88 @@ export function runScriptPropertiesSelftest(): {
   ok('incomplete XSD keywords stay dynamic with zero false positives',
     xsdIdx.model.keywords.get('flightbehaviour')?.dynamic === true
     && lintScriptPropertyExpression('flightbehaviour.droneattach', xsdIdx).length === 0);
+
+  // --- Unit 94 (#111 / x4_AiLive#157): non-blackboard component .$var access in MD & AI scripts ---
+  const blackboardXml = SCRIPT_PROPERTIES_FIXTURE
+    .replace('<datatype name="component">', () =>
+      '<datatype name="sector" type="component"/>'
+      + '<datatype name="station" type="controllable"/>'
+      + '<datatype name="order"><property name="$&lt;param&gt;"/></datatype>'
+      + '<datatype name="table"><property name="$&lt;keyname&gt;"/></datatype>'
+      + '<datatype name="cue"><property name="$&lt;variable&gt;"/></datatype>'
+      + '<datatype name="entity" type="component"><property name="$&lt;variable&gt;"/><property name="assignedcontrolled" type="controllable"/><property name="ship" type="ship"/></datatype>'
+      + '<datatype name="nonplayer" type="entity"/>'
+      + '<datatype name="component">')
+    .replace('<property name="name" result="component name" type="string" />', () =>
+      '<property name="name" result="component name" type="string" /><property name="ship" type="ship" /><property name="sector" type="sector" /><property name="station" type="station" />')
+    .replace('<datatype name="controllable" type="object">', () =>
+      '<datatype name="controllable" type="object"><property name="pilot" type="entity"/><property name="order" type="order"/>')
+    .replace('<keyword name="player" description="Access to player-specific data">', () =>
+      '<keyword name="player" description="Access to player-specific data"><property name="ship" type="ship" /><property name="entity" type="entity" />')
+    .replace('<datatype name="npc" type="component">', () => '<datatype name="npc" type="nonplayer">');
+  const bbIdx = buildScriptPropertyIndex(blackboardXml);
+  const bbAiBad = lintScriptPropertyChains(
+    '<aiscript name="order.aic.test"><actions>\n'
+    + '<set_value name="this.ship.$aicRecalledOrders" exact="[]"/>\n'
+    + '<do_if value="this.assignedcontrolled.$aicFlag?"/>\n'
+    + '</actions></aiscript>',
+    bbIdx,
+  );
+  ok('flags AI script writes and reads onto non-blackboard components (this.ship.$* / this.assignedcontrolled.$*) (#111)',
+    bbAiBad.length === 2
+    && bbAiBad[0].code === 'scriptproperty.non_blackboard_variable'
+    && bbAiBad[0].typeContext?.datatype === 'ship'
+    && bbAiBad[1].code === 'scriptproperty.non_blackboard_variable'
+    && bbAiBad[1].typeContext?.datatype === 'controllable',
+    bbAiBad);
+  const bbMdBad = lintScriptPropertyChains(
+    '<mdscript name="Probe111"><cues><cue name="Test"><actions>\n'
+    + '<set_value name="player.ship.$aicDirect" exact="101"/>\n'
+    + '<remove_value name="$x.ship.$aicCourierDone"/>\n'
+    + '<do_if value="$x.sector.$tag?"/>\n'
+    + '<find_ship name="$foundShip"/>\n'
+    + '<set_value name="$foundShip.$bad" exact="1"/>\n'
+    + '<set_value name="$aliasShip" exact="player.ship"/>\n'
+    + '<set_value name="$aliasShip.$bad2" exact="2"/>\n'
+    + '<do_if value="$guardedTarget.isclass.ship"><set_value name="$guardedTarget.$bad3" exact="3"/></do_if>\n'
+    + '</actions></cue></cues></mdscript>',
+    bbIdx,
+  );
+  ok('flags MD non-blackboard component paths, proven single-type vars, and isclass-guarded vars (#111)',
+    bbMdBad.length === 6
+    && bbMdBad.every(f => f.code === 'scriptproperty.non_blackboard_variable' && f.severity === 'warning')
+    && bbMdBad.map(f => f.segment).join(',') === '$aicDirect,$aicCourierDone,$tag,$bad,$bad2,$bad3',
+    bbMdBad);
+  const bbAiParamBad = lintScriptPropertyChains(
+    '<aiscript name="order.param.test"><params><param name="target" type="object"/></params><actions><set_value name="$target.$bad" exact="1"/></actions></aiscript>',
+    bbIdx,
+  );
+  ok('flags typed non-entity <param type="object"> .$var write (#111)',
+    bbAiParamBad.length === 1
+    && bbAiParamBad[0].code === 'scriptproperty.non_blackboard_variable'
+    && bbAiParamBad[0].typeContext?.datatype === 'object',
+    bbAiParamBad);
+  const bbCleanXml = `<mdscript name="Clean111"><cues><cue name="Test"><actions>
+    <set_value name="player.entity.$ok" exact="1"/>
+    <set_value name="$ship.pilot.$aicDefendDone" exact="true"/>
+    <set_value name="$station.controlentity.default.$ok" exact="1"/>
+    <do_if value="$ship.order.$warebasket?"/>
+    <set_value name="event.object.$Stay" exact="true"/>
+    <do_if value="player.target.isclass.npc"><set_value name="player.target.$Stay" exact="true"/></do_if>
+    <do_if value="$eventObj.isclass.npc"><set_value name="$eventObj.$Stay" exact="true"/></do_if>
+    <set_value name="$StationData.$foo" exact="1"/>
+    <set_value name="$tbl" exact="table[]"/><set_value name="$tbl.$k" exact="1"/>
+    <find_ship name="$mixed"/><set_value name="$mixed" exact="table[]"/><set_value name="$mixed.$k" exact="1"/>
+    <find_ship name="$ships" multiple="true"/><set_value name="$ships.$k" exact="1"/>
+    <find_ship name="$overridden"/><do_if value="$overridden.isclass.npc"><set_value name="$overridden.$Stay" exact="true"/></do_if>
+  </actions></cue></cues></mdscript>`;
+  const bbCleanAiXml = '<aiscript name="clean.entity"><actions><set_value name="this.$aicRecalledOrders" exact="[]"/></actions></aiscript>';
+  ok('preserves entity, pilot, order, untyped event.object, npc guards, tables, and mixed vars cleanly (#111)',
+    lintScriptPropertyChains(bbCleanXml, bbIdx).every(f => f.code !== 'scriptproperty.non_blackboard_variable')
+    && lintScriptPropertyChains(bbCleanAiXml, bbIdx).every(f => f.code !== 'scriptproperty.non_blackboard_variable'),
+    { md: lintScriptPropertyChains(bbCleanXml, bbIdx), ai: lintScriptPropertyChains(bbCleanAiXml, bbIdx) });
+  ok('minimal scriptproperties fixture without entity/table blackboard metadata remains conservative',
+    lintScriptPropertyExpression('this.ship.$aicRecalledOrders', idx).every(f => f.code !== 'scriptproperty.non_blackboard_variable'));
 
   const passed = checks.filter(c => c.pass).length;
   const allPassed = passed === checks.length;

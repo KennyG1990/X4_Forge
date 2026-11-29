@@ -217,6 +217,16 @@ const GUIDANCE: Array<{ matches: (code: string) => boolean; value: Guidance }> =
     },
   },
   {
+    matches: code => code === 'scriptproperty.non_blackboard_variable',
+    value: {
+      title: 'Blackboard variable accessed on a non-blackboard component',
+      why: 'The receiver resolves to a component subtype (such as ship, controllable, station, object, or sector) that does not declare a $<variable> blackboard in X4 scriptproperties.xml.',
+      impact: 'Writes fail at runtime ("Failed to set component.{...}.$var") and reads evaluate to null ("Property lookup failed").',
+      next: 'Store entity blackboard state on this.$var (in AI scripts), $ship.pilot.$var / $station.controlentity.default.$var / player.entity.$var, or a cue/state table keyed by the component ($StateTable.{$component}).',
+      basis: 'X4 9.00 scriptproperties.xml entity vs. non-blackboard component inheritance',
+    },
+  },
+  {
     matches: code => code.startsWith('scriptproperty.'),
     value: {
       title: 'Script-property chain is not proven',
@@ -788,7 +798,14 @@ export function runDiagnosticExplainSelftest() {
     propertyWithoutVersion.kind === 'matched' && propertyWithoutVersion.applicability === 'unavailable');
   check('neighboring scriptproperty codes keep their independent fallback guidance',
     make('scriptproperty.requires_subselector').ruleProvenance.kind === 'unmatched'
-      && make('scriptproperty.unresolved_type').ruleProvenance.kind === 'unmatched');
+      && make('scriptproperty.unresolved_type').ruleProvenance.kind === 'unmatched'
+      && make('scriptproperty.non_blackboard_variable').ruleProvenance.kind === 'unmatched');
+  const nonBlackboardExplain = make('scriptproperty.non_blackboard_variable', 'warning');
+  check('scriptproperty.non_blackboard_variable receives blackboard guidance (#111)',
+    nonBlackboardExplain.title === 'Blackboard variable accessed on a non-blackboard component'
+      && /Failed to set component/.test(nonBlackboardExplain.impact)
+      && /\$ship\.pilot\.\$var/.test(nonBlackboardExplain.next),
+    nonBlackboardExplain);
   const ambiguousCandidates: readonly X4RuleIdentityV1[] = [
     { packId: 'fixture.pack', packVersion: '1.0.0', packSha256: 'a'.repeat(64), ruleId: 'fixture.rule.a', ruleVersion: '1.0.0' },
     { packId: 'fixture.pack', packVersion: '1.0.0', packSha256: 'a'.repeat(64), ruleId: 'fixture.rule.b', ruleVersion: '1.0.0' },
