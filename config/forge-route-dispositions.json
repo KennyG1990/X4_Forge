@@ -4609,12 +4609,14 @@
       "workspaceMode": "required"
     },
     "POST /api/agent/workspaces": {
-      "disposition": "session-only",
+      "disposition": "legacy-agent-api",
       "owner": "agent-api",
       "registrations": 1,
-      "agentScopes": [],
-      "resourceClass": "cross-workspace-session",
-      "workspaceMode": "optional"
+      "agentScopes": [
+        "deploy"
+      ],
+      "resourceClass": "configured-root",
+      "workspaceMode": "none"
     },
     "POST /api/agent/workspaces/bootstrap": {
       "disposition": "legacy-agent-api",

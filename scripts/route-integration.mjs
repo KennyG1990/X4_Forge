@@ -2225,11 +2225,18 @@ async function main() {
     clientId: `client_denied_${process.pid}`,
     workspace: { ...routeTestWorkspace, name: 'Denied third workspace' },
   });
+  const writeCreateDenied = await req('POST', '/api/agent/workspaces', writeKey, {
+    path: 'denied_write_scope_mod',
+  });
   const studioWorkspacesAfterDeniedCreate = await req('GET', '/api/agent/workspaces', SESSION_TOKEN);
   ok('deploy_key_cannot_administer_workspace_registry',
-    deployCreateDenied.status === 403 && deployCreateDenied.json?.authorityCode === 'STUDIO_SESSION_REQUIRED' &&
+    deployCreateDenied.status === 403 && deployCreateDenied.json?.code === 'UNBOUND_AGENT_KEY_REQUIRED' &&
     studioWorkspacesAfterDeniedCreate.json?.workspaces?.length === studioWorkspacesBeforeDeniedCreate.json?.workspaces?.length,
     JSON.stringify(deployCreateDenied.json || {}));
+  ok('write_key_cannot_provision_workspace_via_agent_route',
+    writeCreateDenied.status === 403 && writeCreateDenied.json?.authorityCode === 'AGENT_SCOPE_DENIED' &&
+    studioWorkspacesAfterDeniedCreate.json?.workspaces?.length === studioWorkspacesBeforeDeniedCreate.json?.workspaces?.length,
+    JSON.stringify(writeCreateDenied.json || {}));
 
   const usageBeforeLegacyDenied = fs.existsSync(aiUsageFile) ? fs.readFileSync(aiUsageFile) : null;
   const deployLegacyGenerateDenied = await req('POST', '/api/agent/generate', deployKey, { prompt: 'must not dispatch', apply: false });
@@ -4526,6 +4533,13 @@ async function main() {
   ok('lost_reply_fixture_refuses_the_wrong_workspace_before_writes', wrongFaultWorkspace.status === 409
     && wrongFaultWorkspace.json?.code === 'DEPLOY_WORKSPACE_MOD_MISMATCH'
     && wrongFaultWorkspace.json?.deployment?.writeAttempted === false
+    && wrongFaultWorkspace.json?.addressedWorkspaceId === WORKSPACE_ID
+    && wrongFaultWorkspace.json?.requestedModId === 'stale_probe_mod'
+    && wrongFaultWorkspace.json?.keyWorkspaceBinding === 'bound'
+    && !Object.prototype.hasOwnProperty.call(wrongFaultWorkspace.json || {}, 'matchingWorkspaceId')
+    && wrongFaultWorkspace.json?.nextActor === 'studio'
+    && typeof wrongFaultWorkspace.json?.action === 'string'
+    && wrongFaultWorkspace.json.action.includes('STUDIO_SESSION_REQUIRED')
     && regularTreeHash(dryTarget) === beforeWrongFaultWorkspace);
   const faultClientId = 'client_route_fault_' + process.pid;
   const faultCreated = await req('POST', '/api/agent/workspaces', SESSION_TOKEN, {
@@ -4648,6 +4662,178 @@ async function main() {
     JSON.stringify(undoDeploy.json || {}));
   const replayDeploy = await req('POST', `/api/agent/history/${deployRow?.id}/revert`, SESSION_TOKEN, {});
   ok('deployment_recovery_replay_is_rejected', replayDeploy.status === 409 && replayDeploy.json?.code === 'RECOVERY_ALREADY_USED', `status=${replayDeploy.status} code=${replayDeploy.json?.code}`);
+
+  // #146 Slice 1 + #147: explicit unbound account-level keys & actionable DEPLOY_WORKSPACE_MOD_MISMATCH guidance.
+  const unboundMods = ['unbound_mod_a', 'unbound_mod_b', 'unbound_mod_c'];
+  try {
+    for (const modName of unboundMods) {
+      const modDir = path.join(safeWorkspace, modName);
+      fs.mkdirSync(path.join(modDir, 'md'), { recursive: true });
+      fs.writeFileSync(path.join(modDir, 'content.xml'), `<?xml version="1.0" encoding="utf-8"?>\n<content id="${modName}" name="${modName}" description="Route fixture" author="RouteInt" version="100"/>\n`);
+      fs.writeFileSync(path.join(modDir, 'md', `${modName}.xml`), [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        `<mdscript name="${modName}" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="md.xsd">`,
+        '  <cues><cue name="Init" instantiate="false"><conditions><event_game_loaded/></conditions><actions><set_value name="$ok" exact="true"/></actions></cue></cues>',
+        '</mdscript>',
+      ].join(NL));
+    }
+    const importA = await req('POST', '/api/agent/mod-folder/import', SESSION_TOKEN, { root: 'workspace', path: 'unbound_mod_a' });
+    const importB = await req('POST', '/api/agent/mod-folder/import', SESSION_TOKEN, { root: 'workspace', path: 'unbound_mod_b' });
+    const importC = await req('POST', '/api/agent/mod-folder/import', SESSION_TOKEN, { root: 'workspace', path: 'unbound_mod_c' });
+    const clientUnboundA = `client_route_unbound_a_${process.pid}`;
+    const clientUnboundB = `client_route_unbound_b_${process.pid}`;
+    const wsCreatedA = await req('POST', '/api/agent/workspaces', SESSION_TOKEN, { clientId: clientUnboundA, workspace: importA.json?.workspace }, { clientId: clientUnboundA });
+    const wsCreatedB = await req('POST', '/api/agent/workspaces', SESSION_TOKEN, { clientId: clientUnboundB, workspace: importB.json?.workspace }, { clientId: clientUnboundB });
+    const wsA = String(wsCreatedA.json?.workspaceId || '');
+    const wsB = String(wsCreatedB.json?.workspaceId || '');
+    ok('unbound_fixture_workspaces_created', wsCreatedA.status === 201 && wsCreatedB.status === 201 && !!wsA && !!wsB && wsA !== wsB, `wsA=${wsA} wsB=${wsB}`);
+
+    const conflictMint = await req('POST', '/api/agent/keys', SESSION_TOKEN, {
+      label: 'route-int-unbound-conflict', scope: 'all', ttl: '1h', workspaceBinding: 'unbound', workspaceId: wsA,
+    }, { workspaceId: wsA, clientId: clientUnboundA });
+    ok('unbound_key_with_workspaceId_rejected', conflictMint.status === 400 && conflictMint.json?.code === 'AGENT_KEY_WORKSPACE_BINDING_CONFLICT', `status=${conflictMint.status} code=${conflictMint.json?.code}`);
+
+    const invalidBindingMint = await req('POST', '/api/agent/keys', SESSION_TOKEN, {
+      label: 'route-int-unbound-invalid', scope: 'all', ttl: '1h', workspaceBinding: 'everywhere',
+    }, { workspaceId: wsA, clientId: clientUnboundA });
+    ok('invalid_workspaceBinding_value_rejected', invalidBindingMint.status === 400 && invalidBindingMint.json?.code === 'AGENT_KEY_WORKSPACE_BINDING_INVALID', `status=${invalidBindingMint.status} code=${invalidBindingMint.json?.code}`);
+
+    const unboundMint = await req('POST', '/api/agent/keys', SESSION_TOKEN, {
+      label: 'route-int-unbound-all', scope: 'all', ttl: '1h', workspaceBinding: 'unbound',
+    }, { workspaceId: wsA, clientId: clientUnboundA });
+    const unboundToken = unboundMint.json?.token;
+    const unboundKeyId = unboundMint.json?.record?.id;
+    ok('unbound_all_key_minted_ignoring_ambient_workspace', unboundMint.status === 200
+      && typeof unboundToken === 'string' && unboundToken.startsWith('x4fk_')
+      && unboundMint.json?.record?.scope === 'all'
+      && unboundMint.json?.record?.workspaceBinding === 'unbound'
+      && unboundMint.json?.record?.workspaceId === undefined, JSON.stringify(unboundMint.json?.record || {}));
+
+    const unboundWsList = await req('GET', '/api/agent/workspaces', unboundToken, undefined, { workspaceId: '' });
+    const listedIds = new Set((unboundWsList.json?.workspaces || []).map(row => row.workspaceId));
+    ok('unbound_key_lists_all_workspaces', unboundWsList.status === 200 && listedIds.has(wsA) && listedIds.has(wsB), `count=${listedIds.size}`);
+
+    const bootA = await req('POST', '/api/agent/workspaces/bootstrap', unboundToken, { workspaceId: wsA }, { workspaceId: '' });
+    const bootB = await req('POST', '/api/agent/workspaces/bootstrap', unboundToken, {}, { workspaceId: wsB });
+    ok('unbound_key_bootstraps_multiple_workspaces', bootA.status === 200 && bootA.json?.workspaceId === wsA && bootB.status === 200 && bootB.json?.workspaceId === wsB);
+
+    const effNone = await req('GET', '/api/agent/capabilities/effective', unboundToken, undefined, { workspaceId: '' });
+    const effA = await req('GET', '/api/agent/capabilities/effective', unboundToken, undefined, { workspaceId: wsA });
+    const effB = await req('GET', '/api/agent/capabilities/effective', unboundToken, undefined, { workspaceId: wsB });
+    const actorKeysA = Object.keys(effA.json?.actor || {}).sort();
+    const actorKeysB = Object.keys(effB.json?.actor || {}).sort();
+    ok('unbound_key_effective_capabilities_follow_x_workspace_id',
+      effNone.status === 400 && effNone.json?.code === 'WORKSPACE_ID_REQUIRED'
+      && effA.status === 200
+      && JSON.stringify(actorKeysA) === JSON.stringify(['keyId', 'kind', 'label', 'scope', 'workspaceId'])
+      && effA.json?.actor?.workspaceId === wsA
+      && !(effA.json?.exclusions || []).some(e => e.code === 'CAPABILITY_WORKSPACE_REQUIRED')
+      && effB.status === 200
+      && JSON.stringify(actorKeysB) === JSON.stringify(['keyId', 'kind', 'label', 'scope', 'workspaceId'])
+      && effB.json?.actor?.workspaceId === wsB
+      && !(effB.json?.exclusions || []).some(e => e.code === 'CAPABILITY_WORKSPACE_REQUIRED'),
+      JSON.stringify({ noneStatus: effNone.status, noneCode: effNone.json?.code, actorKeysA, aWs: effA.json?.actor?.workspaceId, bWs: effB.json?.actor?.workspaceId }));
+
+    const missingWsApply = await req('POST', '/api/agent/deploy-verify', unboundToken, { workspace: importA.json?.workspace }, { workspaceId: '' });
+    ok('unbound_key_non_dryrun_deploy_without_workspace_header_returns_400', missingWsApply.status === 400 && missingWsApply.json?.code === 'WORKSPACE_ID_REQUIRED', `status=${missingWsApply.status} code=${missingWsApply.json?.code}`);
+
+    const previewA = await req('POST', '/api/agent/deploy-verify', unboundToken, { workspace: importA.json?.workspace, dryRun: true }, { workspaceId: wsA });
+    const previewB = await req('POST', '/api/agent/deploy-verify', unboundToken, { workspace: importB.json?.workspace, dryRun: true }, { workspaceId: wsB });
+    ok('unbound_key_deploy_verify_succeeds_across_workspaces', previewA.status === 200 && previewA.json?.ok === true && previewA.json?.modId === 'unbound_mod_a'
+      && previewB.status === 200 && previewB.json?.ok === true && previewB.json?.modId === 'unbound_mod_b');
+
+    const mismatchKnown = await req('POST', '/api/agent/deploy-verify', unboundToken, { workspace: importB.json?.workspace, dryRun: true }, { workspaceId: wsA });
+    ok('unbound_deploy_verify_mismatch_guides_agent_to_matching_workspace', mismatchKnown.status === 409
+      && mismatchKnown.json?.code === 'DEPLOY_WORKSPACE_MOD_MISMATCH'
+      && mismatchKnown.json?.addressedWorkspaceId === wsA
+      && mismatchKnown.json?.addressedModId === 'unbound_mod_a'
+      && mismatchKnown.json?.requestedModId === 'unbound_mod_b'
+      && mismatchKnown.json?.keyWorkspaceBinding === 'unbound'
+      && mismatchKnown.json?.matchingWorkspaceId === wsB
+      && mismatchKnown.json?.nextActor === 'agent'
+      && typeof mismatchKnown.json?.action === 'string'
+      && mismatchKnown.json.action.includes(wsB), JSON.stringify(mismatchKnown.json || {}));
+
+    const mismatchUnknown = await req('POST', '/api/agent/deploy-verify', unboundToken, { workspace: importC.json?.workspace, dryRun: true }, { workspaceId: wsA });
+    ok('unbound_deploy_verify_unregistered_mod_guides_to_provision', mismatchUnknown.status === 409
+      && mismatchUnknown.json?.code === 'DEPLOY_WORKSPACE_MOD_MISMATCH'
+      && mismatchUnknown.json?.addressedWorkspaceId === wsA
+      && mismatchUnknown.json?.addressedModId === 'unbound_mod_a'
+      && mismatchUnknown.json?.requestedModId === 'unbound_mod_c'
+      && mismatchUnknown.json?.keyWorkspaceBinding === 'unbound'
+      && mismatchUnknown.json?.matchingWorkspaceId === null
+      && mismatchUnknown.json?.nextActor === 'agent'
+      && typeof mismatchUnknown.json?.action === 'string'
+      && mismatchUnknown.json.action.includes('POST /api/agent/workspaces'), JSON.stringify(mismatchUnknown.json || {}));
+
+    const boundMintA = await req('POST', '/api/agent/keys', SESSION_TOKEN, {
+      label: 'route-int-bound-a', scope: 'deploy', ttl: '1h', workspaceBinding: 'bound',
+    }, { workspaceId: wsA, clientId: clientUnboundA });
+    const boundTokenA = boundMintA.json?.token;
+    const boundMismatch = await req('POST', '/api/agent/deploy-verify', boundTokenA, { workspace: importB.json?.workspace, dryRun: true }, { workspaceId: wsA });
+    ok('bound_deploy_verify_mismatch_omits_matching_workspace_id', boundMismatch.status === 409
+      && boundMismatch.json?.code === 'DEPLOY_WORKSPACE_MOD_MISMATCH'
+      && boundMismatch.json?.keyWorkspaceBinding === 'bound'
+      && !Object.prototype.hasOwnProperty.call(boundMismatch.json || {}, 'matchingWorkspaceId')
+      && boundMismatch.json?.nextActor === 'studio', JSON.stringify(boundMismatch.json || {}));
+
+    const boundProvision = await req('POST', '/api/agent/workspaces', boundTokenA, { path: 'unbound_mod_c' }, { workspaceId: '' });
+    ok('bound_key_cannot_provision_second_workspace', boundProvision.status === 403 && boundProvision.json?.code === 'UNBOUND_AGENT_KEY_REQUIRED', `status=${boundProvision.status} code=${boundProvision.json?.code}`);
+
+    const duplicateProvision = await req('POST', '/api/agent/workspaces', unboundToken, { path: 'unbound_mod_a' }, { workspaceId: '' });
+    ok('unbound_provision_rejects_already_registered_mod_with_existing_id', duplicateProvision.status === 409
+      && duplicateProvision.json?.code === 'WORKSPACE_MOD_ALREADY_REGISTERED'
+      && duplicateProvision.json?.existingWorkspaceId === wsA, JSON.stringify(duplicateProvision.json || {}));
+
+    const wrongIdProvision = await req('POST', '/api/agent/workspaces', unboundToken, { path: 'unbound_mod_c', modId: 'wrong_mod_id' }, { workspaceId: '' });
+    ok('unbound_provision_rejects_content_id_mismatch', wrongIdProvision.status === 409 && wrongIdProvision.json?.code === 'WORKSPACE_MOD_ID_MISMATCH', JSON.stringify(wrongIdProvision.json || {}));
+
+    const provisionC = await req('POST', '/api/agent/workspaces', unboundToken, {
+      path: 'unbound_mod_c', reason: 'route-int second mod provisioning',
+    }, { workspaceId: '' });
+    const wsC = String(provisionC.json?.workspaceId || '');
+    const previewC = await req('POST', '/api/agent/deploy-verify', unboundToken, {
+      path: 'unbound_mod_c', root: 'workspace', dryRun: true,
+    }, { workspaceId: wsC });
+    ok('unbound_key_provisions_workspace_with_receipt_and_deploys_second_mod', provisionC.status === 201
+      && /^ws_[a-f0-9]{24}$/i.test(wsC) && provisionC.json?.modId === 'unbound_mod_c'
+      && provisionC.json?.receipt?.status === 'committed'
+      && previewC.status === 200 && previewC.json?.ok === true && previewC.json?.modId === 'unbound_mod_c',
+      JSON.stringify({ status: provisionC.status, wsC, receipt: provisionC.json?.receipt?.status, previewStatus: previewC.status, previewCode: previewC.json?.code }));
+
+    const nestedSubDir = path.join(safeWorkspace, 'unbound_mod_a', 'submod');
+    fs.mkdirSync(nestedSubDir, { recursive: true });
+    fs.writeFileSync(path.join(nestedSubDir, 'content.xml'), '<content id="submod" name="Nested Submod" version="100"/>');
+    try {
+      const nestedProvision = await req('POST', '/api/agent/workspaces', unboundToken, { path: 'unbound_mod_a/submod' }, { workspaceId: '' });
+      const nestedImport = await req('POST', '/api/agent/mod-folder/import', unboundToken, { root: 'workspace', path: 'unbound_mod_a/submod' }, { workspaceId: wsA });
+      const parentImportWithSub = await req('POST', '/api/agent/mod-folder/import', unboundToken, { root: 'workspace', path: 'unbound_mod_a' }, { workspaceId: wsA });
+      const parentDeployWithSub = await req('POST', '/api/agent/deploy-verify', unboundToken, {
+        workspace: parentImportWithSub.json?.workspace, dryRun: true,
+      }, { workspaceId: wsA });
+      ok('nested_mod_inside_mod_is_refused_on_provision_import_and_deploy',
+        nestedProvision.status === 409 && nestedProvision.json?.code === 'NESTED_MOD_FOLDER_FORBIDDEN'
+        && nestedImport.status === 409 && nestedImport.json?.code === 'NESTED_MOD_FOLDER_FORBIDDEN'
+        && parentDeployWithSub.status === 409 && parentDeployWithSub.json?.code === 'NESTED_MOD_FOLDER_FORBIDDEN'
+        && Array.isArray(parentDeployWithSub.json?.nestedManifests)
+        && parentDeployWithSub.json.nestedManifests.includes('submod/content.xml'),
+        JSON.stringify({ p: nestedProvision.json?.code, i: nestedImport.json?.code, d: parentDeployWithSub.json?.code, manifests: parentDeployWithSub.json?.nestedManifests }));
+    } finally {
+      fs.rmSync(nestedSubDir, { recursive: true, force: true });
+    }
+
+    const revokeUnbound = await req('POST', '/api/agent/keys/revoke', SESSION_TOKEN, { id: unboundKeyId });
+    const afterRevokeList = await req('GET', '/api/agent/workspaces', unboundToken, undefined, { workspaceId: '' });
+    const afterRevokeA = await req('GET', '/api/agent/workspace', unboundToken, undefined, { workspaceId: wsA });
+    const afterRevokeB = await req('GET', '/api/agent/workspace', unboundToken, undefined, { workspaceId: wsB });
+    const afterRevokeC = await req('GET', '/api/agent/workspace', unboundToken, undefined, { workspaceId: wsC });
+    ok('revoking_unbound_key_immediately_rejects_all_workspaces', revokeUnbound.status === 200
+      && afterRevokeList.status === 401 && afterRevokeA.status === 401 && afterRevokeB.status === 401 && afterRevokeC.status === 401);
+  } finally {
+    for (const modName of unboundMods) {
+      fs.rmSync(path.join(safeWorkspace, modName), { recursive: true, force: true });
+    }
+  }
 
   // Unit 2 (#97): Bound-Apply reuses matching Preview static validation and coalesces
   // redundant immediate sourceRecheck barriers without bypassing any identity, acceptance,

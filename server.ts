@@ -213,7 +213,7 @@ import { readDeployManagedEvidence, storeDeployManagedEvidence, type DeployManag
 import { observeManagedOutputs, type ManagedDeploymentObservation } from './src/server/deployManagedObservation';
 import { actionReceiptIdForOperation, type ActionReceipt, type ActionReceiptOperationIdentity } from './src/lib/actionReceipt';
 import { attachActionReceiptToLedgerRow } from "./src/lib/actionReceiptHistory";
-import { combineReceiptResourceBeforeHashes, hashBoundedReceiptFacts } from "./src/lib/actionReceiptRuntime";
+import { combineReceiptResourceBeforeHashes, hashBoundedReceiptFacts, mapRuntimeReceiptIdentity } from "./src/lib/actionReceiptRuntime";
 import {
   hashWorkspaceActionRequestFacts,
   workspaceReceiptAfter,
@@ -313,6 +313,7 @@ import {
   AGENT_AUTHORITY_POLICY_HASH,
   AGENT_AUTHORITY_POLICY_VERSION,
   type AgentKeyScope,
+  type AgentKeyWorkspaceBinding,
   type AgentRouteAuthorityDecision,
 } from "./src/lib/agentKeys";
 import { agentScopeCovers } from "./src/lib/agentAuthority";
@@ -1158,6 +1159,7 @@ type RequestActor = {
   label: string;
   keyId?: string;
   scope?: AgentKeyScope;
+  workspaceBinding?: AgentKeyWorkspaceBinding;
   workspaceId?: string;
   capabilityConstraint?: AgentCapabilityConstraint;
   authority?: AgentRouteAuthorityDecision;
@@ -1263,7 +1265,7 @@ function resolveWorkspaceAuthority(req: express.Request, res: express.Response, 
     res.status(400).json({ code: 'CLIENT_ID_REQUIRED', error: 'Studio workspace requests require a tab-scoped clientId.' });
     return null;
   }
-  if (actor?.kind === 'agent') {
+  if (actor?.kind === 'agent' && actor.workspaceBinding !== 'unbound') {
     if (!actor.workspaceId) {
       res.status(403).json({ code: 'WORKSPACE_BINDING_REQUIRED', error: 'This legacy agent key is not bound to a workspace and cannot access workspace state.' });
       return null;
@@ -1449,6 +1451,7 @@ function authMiddleware(req: express.Request, res: express.Response, next: expre
       label: v.label || 'unnamed key',
       keyId: v.id,
       scope: v.scope,
+      ...(v.workspaceBinding ? { workspaceBinding: v.workspaceBinding } : {}),
       workspaceId: v.workspaceId,
       ...(v.capabilityConstraint ? { capabilityConstraint: v.capabilityConstraint } : {}),
       authority: authority.decision,
@@ -2022,6 +2025,10 @@ app.get("/api/agent/keys", (_req, res) => {
       studioOnly: ['credentials', 'standing configuration', 'Studio preferences', 'workspace administration', 'GitHub', 'Steam handoff', 'human export receipts', 'command execution'],
       existingKeysFollowCurrentPolicy: true,
       customAuthority: 'Optional custom keys are immutable and contract-only: exact capability.id@version identities plus allowed effects; revoke and recreate to change them.',
+      workspaceBindings: {
+        bound: 'Default. Locks the key to one workspaceId; requests for other workspaces fail with 403 WORKSPACE_BINDING_MISMATCH.',
+        unbound: 'Account-level key valid across any existing workspace via x-workspace-id; workspace-scoped calls without x-workspace-id fail with 400 WORKSPACE_ID_REQUIRED.',
+      },
     },
     capabilityOptions: FORGE_CAPABILITIES.filter(capability => !capability.access.public).map(capability => ({
       identity: `${capability.id}@${capability.version}`,
@@ -2044,7 +2051,7 @@ app.post("/api/agent/keys", async (req, res) => {
   }
   const allowedFields = new Set([
     'label', 'scope', 'ttl', 'authorityMode', 'capabilityIdentities', 'allowedEffects',
-    'workspaceId', 'clientId',
+    'workspaceBinding', 'workspaceId', 'clientId',
   ]);
   const unknownFields = Object.keys(body).filter(field => !allowedFields.has(field)).sort();
   if (unknownFields.length) {
@@ -2100,18 +2107,44 @@ app.post("/api/agent/keys", async (req, res) => {
       errors: normalizedConstraint.errors,
     });
   }
-  const workspace = resolveWorkspaceAuthority(req, res, true);
-  if (!workspace) return;
+  const rawWorkspaceBinding = body.workspaceBinding;
+  if (
+    rawWorkspaceBinding !== undefined &&
+    rawWorkspaceBinding !== 'bound' &&
+    rawWorkspaceBinding !== 'unbound'
+  ) {
+    return res.status(400).json({
+      code: 'AGENT_KEY_WORKSPACE_BINDING_INVALID',
+      error: `Invalid 'workspaceBinding' — use bound | unbound.`,
+    });
+  }
+  const workspaceBinding: AgentKeyWorkspaceBinding = rawWorkspaceBinding === 'unbound' ? 'unbound' : 'bound';
+  if (workspaceBinding === 'unbound' && body.workspaceId !== undefined) {
+    return res.status(400).json({
+      code: 'AGENT_KEY_WORKSPACE_BINDING_CONFLICT',
+      error: 'An unbound account-level agent key cannot specify a bound workspaceId.',
+    });
+  }
+  const workspace = workspaceBinding === 'unbound'
+    ? null
+    : resolveWorkspaceAuthority(req, res, true);
+  if (workspaceBinding === 'bound' && !workspace) return;
   try {
     const { token, record } = await forgeSourceCoordinator.run(
       [canonicalSourceKey(AGENT_KEYS_FILE)],
-      { actor: 'studio', operation: 'POST /api/agent/keys', workspaceId: workspace.workspaceId },
+      {
+        actor: 'studio',
+        operation: 'POST /api/agent/keys',
+        ...(workspace ? { workspaceId: workspace.workspaceId } : {}),
+      },
       () => agentKeyStore.create(
         label,
         scope,
         AGENT_KEY_TTLS[ttlName],
-        workspace.workspaceId,
+        workspace?.workspaceId,
         normalizedConstraint.constraint,
+        undefined,
+        workspaceBinding,
       ),
     );
     const { tokenHash: _hidden, ...safe } = record;
@@ -2120,6 +2153,7 @@ app.post("/api/agent/keys", async (req, res) => {
       token,
       record: {
         ...safe,
+        workspaceBinding: record.workspaceBinding ?? 'bound',
         authorityMode: record.capabilityConstraint ? 'exact' : 'preset',
         hashPrefix: record.tokenHash.slice(0, 8),
       },
@@ -9080,7 +9114,7 @@ function workspaceSummaryWithSubject(row: ReturnType<typeof workspaceRegistry.su
 app.get('/api/agent/workspaces', (req, res) => {
   const actor = (req as any).__actor as RequestActor | undefined;
   const rows = workspaceRegistry.list().map(workspaceSummaryWithSubject);
-  if (actor?.kind === 'agent') {
+  if (actor?.kind === 'agent' && actor.workspaceBinding !== 'unbound') {
     if (!actor.workspaceId) return res.status(403).json({ code: 'WORKSPACE_BINDING_REQUIRED', error: 'This legacy agent key is not bound to a workspace.' });
     return res.json({ workspaces: rows.filter(row => row.workspaceId === actor.workspaceId), defaultWorkspaceId: actor.workspaceId });
   }
@@ -9093,12 +9127,19 @@ app.post('/api/agent/workspaces/bootstrap', (req, res) => {
   if (actor?.kind === 'studio' && !/^client_[a-z0-9_-]{8,80}$/i.test(clientId)) {
     return res.status(400).json({ code: 'CLIENT_ID_REQUIRED', error: 'Bootstrap requires a tab-scoped clientId.' });
   }
-  const requested = String(req.body?.workspaceId || actor?.workspaceId || workspaceRegistry.defaultWorkspaceId).trim();
-  if (actor?.kind === 'agent' && !actor.workspaceId) {
-    return res.status(403).json({ code: 'WORKSPACE_BINDING_REQUIRED', error: 'This legacy agent key is not bound to a workspace.' });
-  }
-  if (actor?.kind === 'agent' && requested !== actor.workspaceId) {
-    return res.status(403).json({ code: 'WORKSPACE_BINDING_MISMATCH', error: 'This agent key is bound to a different workspace.', workspaceId: actor.workspaceId });
+  const requested = String(
+    req.body?.workspaceId ||
+    (actor?.kind === 'agent' && actor.workspaceBinding === 'unbound' ? req.headers['x-workspace-id'] : '') ||
+    actor?.workspaceId ||
+    workspaceRegistry.defaultWorkspaceId
+  ).trim();
+  if (actor?.kind === 'agent' && actor.workspaceBinding !== 'unbound') {
+    if (!actor.workspaceId) {
+      return res.status(403).json({ code: 'WORKSPACE_BINDING_REQUIRED', error: 'This legacy agent key is not bound to a workspace.' });
+    }
+    if (requested !== actor.workspaceId) {
+      return res.status(403).json({ code: 'WORKSPACE_BINDING_MISMATCH', error: 'This agent key is bound to a different workspace.', workspaceId: actor.workspaceId });
+    }
   }
   const found = workspaceRegistry.lookup(requested);
   if (found.ok === false) return res.status(found.code === 'WORKSPACE_NOT_FOUND' ? 404 : 400).json({ code: found.code, error: found.error });
@@ -9164,36 +9205,215 @@ app.post('/api/agent/workspaces', async (req, res) => {
   }
 
   const actor = (req as any).__actor as RequestActor | undefined;
-  if (actor?.kind !== 'studio') {
+  if (!actor || (actor.kind !== 'studio' && actor.kind !== 'agent')) {
     return respondFailure(
       403,
       'STUDIO_SESSION_REQUIRED',
-      'Only the Studio session can create workspaces.',
-    );
-  }
-  try { validateWorkspaceCreateBody(req.body); }
-  catch (error) { return respondFailure(400, 'WORKSPACE_CREATE_RECEIPT_FACTS_INVALID', error.message); }
-  const clientId = String(req.body?.clientId || req.headers['x-client-id'] || '').trim();
-  if (!/^client_[a-z0-9_-]{8,80}$/i.test(clientId)) {
-    return respondFailure(
-      400,
-      'CLIENT_ID_REQUIRED',
-      'Workspace creation requires a tab-scoped clientId.',
+      'Creating workspaces requires Studio or an authorized unbound agent key.',
     );
   }
 
   let requestedWorkspace: ModWorkspace;
-  try {
-    requestedWorkspace = sanitizeWorkspace(
-      req.body?.workspace
-      || { ...DEFAULT_WORKSPACE, name: String(req.body?.name || 'Untitled_Workspace') },
-    );
-  } catch {
-    return respondFailure(
-      400,
-      'WORKSPACE_CREATE_RECEIPT_FACTS_INVALID',
-      'Workspace creation request is invalid.',
-    );
+  let createOrigin = '';
+  let createClientId = '';
+  let createIdentity: Record<string, unknown>;
+  let provisionedModId: string | undefined;
+
+  if (actor.kind === 'agent') {
+    if (!actor.keyId || actor.workspaceBinding !== 'unbound') {
+      return respondFailure(
+        403,
+        'UNBOUND_AGENT_KEY_REQUIRED',
+        'Creating or provisioning a workspace via POST /api/agent/workspaces requires an unbound account-level agent key (workspaceBinding: "unbound") with deploy or all scope.',
+      );
+    }
+    const leaseDecision = driverLeaseStore.checkMutation(driverLeaseActorForRequest(req), {
+      forceOverride: driverLeaseForceRequested(req),
+    });
+    if (leaseDecision.allowed === false) {
+      return respondFailure(leaseDecision.status, leaseDecision.code, leaseDecision.error);
+    }
+    try { validateWorkspaceCreateBody(req.body); }
+    catch (error) { return respondFailure(400, 'WORKSPACE_CREATE_RECEIPT_FACTS_INVALID', error.message); }
+    const rawClientId = String(req.body?.clientId || req.headers['x-client-id'] || '').trim();
+    if (rawClientId && !/^[a-zA-Z][a-zA-Z0-9._:-]{0,127}$/.test(rawClientId)) {
+      return respondFailure(400, 'CLIENT_ID_INVALID', 'Optional agent clientId must be a safe logical identifier.');
+    }
+    const resolved = resolveXsdConfig();
+    const binding = workspaceRootBinding(resolved.modWorkspacePath);
+    if (!resolved.modWorkspacePath || !binding) {
+      return respondFailure(400, 'ROOT_NOT_CONFIGURED', 'No Mod Workspace folder is configured.');
+    }
+    const dirIssues = [
+      ...directoryRoleIssues(resolved),
+      ...validateProtectedWriteTargets({
+        x4GamePath: resolved.x4GamePath,
+        x4ReferenceRoot: resolved.x4ReferenceRoot,
+        modWorkspacePath: binding.path,
+        filesystemPath: resolved.filesystemPath,
+      }, ['modWorkspacePath']),
+    ];
+    const dirIssue = dirIssues.find(candidate => candidate.field === 'modWorkspacePath');
+    if (dirIssue) {
+      return respondFailure(409, dirIssue.code, `Write blocked by directory safety: ${dirIssue.message}`);
+    }
+    const rawPathInput = String(
+      req.body?.path
+      || req.body?.modId
+      || req.body?.workspace?.sourceFolder
+      || (typeof req.body?.workspace?.sourceStamp?.dir === 'string' ? path.relative(binding.path, req.body.workspace.sourceStamp.dir) : '')
+      || '',
+    ).trim();
+    if (!rawPathInput) {
+      return respondFailure(
+        400,
+        'WORKSPACE_PROVISION_PATH_REQUIRED',
+        'Agent workspace provisioning requires { path: "<mod_folder>" } (a top-level mod folder inside Mod Workspace containing content.xml).',
+      );
+    }
+    let relCandidate = rawPathInput;
+    if (path.isAbsolute(rawPathInput)) {
+      const resolvedInput = path.resolve(rawPathInput);
+      if (!isPathWithin(resolvedInput, binding.path) || resolvedInput === binding.path) {
+        return respondFailure(400, 'WORKSPACE_PROVISION_PATH_INVALID', 'Provisioned mod path must be a single top-level folder name inside Mod Workspace.');
+      }
+      relCandidate = path.relative(binding.path, resolvedInput);
+    }
+    const relNorm = relCandidate.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!relNorm || relNorm === '.' || relNorm === '..' || relNorm.split('/').some(seg => seg === '..' || seg === '.')) {
+      return respondFailure(400, 'WORKSPACE_PROVISION_PATH_INVALID', 'Provisioned mod path must be a single top-level folder name inside Mod Workspace.');
+    }
+    if (relNorm.includes('/')) {
+      const parts = relNorm.split('/');
+      for (let i = 1; i < parts.length; i++) {
+        const ancestorAbs = path.resolve(binding.path, ...parts.slice(0, i));
+        if (hasImportManifest(ancestorAbs)) {
+          return respondFailure(
+            409,
+            'NESTED_MOD_FOLDER_FORBIDDEN',
+            `Folder "${relNorm}" is nested inside another X4 extension ("${parts.slice(0, i).join('/')}"). Place each mod as a top-level sibling folder directly under Mod Workspace.`,
+          );
+        }
+      }
+      return respondFailure(400, 'WORKSPACE_PROVISION_PATH_INVALID', 'Provisioned mod path must be a single top-level folder name inside Mod Workspace.');
+    }
+    const resolvedFolder = resolveModFolder(relNorm, 'workspace', true);
+    if ('error' in resolvedFolder) {
+      return respondFailure(
+        resolvedFolder.status,
+        resolvedFolder.code || (resolvedFolder.status === 404 ? 'NOT_A_MOD_FOLDER' : 'WORKSPACE_PROVISION_PATH_INVALID'),
+        resolvedFolder.error,
+      );
+    }
+    if (!hasImportManifest(resolvedFolder.abs, true)) {
+      return respondFailure(400, 'NOT_A_MOD_FOLDER', `"${relNorm}" does not exist as a mod folder with a non-empty content.xml inside Mod Workspace.`);
+    }
+    const nestedSubManifests = walkFilesRelative(resolvedFolder.abs).filter(rel => rel.includes('/') && rel.toLowerCase().endsWith('/content.xml'));
+    if (nestedSubManifests.length > 0) {
+      return respondFailure(
+        409,
+        'NESTED_MOD_FOLDER_FORBIDDEN',
+        `Folder "${relNorm}" contains nested extension manifest(s) (${nestedSubManifests.slice(0, 3).join(', ')}). Remove or move nested extensions to top-level sibling folders under Mod Workspace.`,
+      );
+    }
+    let importedWs: ModWorkspace;
+    try {
+      importedWs = importModFolder(resolvedFolder.abs).workspace;
+    } catch (error: any) {
+      return respondFailure(400, 'NOT_A_MOD_FOLDER', error?.message || `Could not import "${relNorm}" as an X4 extension.`);
+    }
+    const actualModId = effectiveModId(activeBuildWorkspace(importedWs));
+    if (req.body?.modId !== undefined && String(req.body.modId).trim() !== actualModId) {
+      return respondFailure(
+        409,
+        'WORKSPACE_MOD_ID_MISMATCH',
+        `Folder "${relNorm}" content.xml declares id "${actualModId}", not "${String(req.body.modId).trim()}".`,
+      );
+    }
+    const agentReceiptIdentity = mapRuntimeReceiptIdentity({
+      kind: 'agent',
+      keyId: actor.keyId,
+      ...(rawClientId ? { clientId: rawClientId } : {}),
+      version: ACTION_RECEIPT_RUNTIME_VERSION,
+    });
+    const expectedReceiptId = actionReceiptIdForOperation({
+      actor: agentReceiptIdentity.actor,
+      client: agentReceiptIdentity.client,
+      capability: {
+        legacyRoute: '/api/agent/workspaces',
+        method: 'POST',
+        reviewed: true,
+        reviewRef: `review_${hashBoundedReceiptFacts({
+          kind: 'review-ref',
+          value: 'docs/plans/2026-08-02-w3b0-action-receipt-coverage.md#review',
+        })}`,
+      },
+      authority: { scope: 'global', operationId, requestScope: 'workspace-registry' },
+    });
+    const isReplayCandidate = actionReceiptStore.tryRead(expectedReceiptId).ok;
+    if (!isReplayCandidate) {
+      const existingRow = workspaceRegistry.list().find(row => {
+        const found = workspaceRegistry.lookup(row.workspaceId);
+        return found.ok && effectiveModId(activeBuildWorkspace(found.record.workspace)) === actualModId;
+      });
+      if (existingRow) {
+        return res.status(409).json({
+          success: false,
+          status: 'FAILED',
+          code: 'WORKSPACE_MOD_ALREADY_REGISTERED',
+          error: `Mod "${actualModId}" is already registered in workspace "${existingRow.workspaceId}". Target it with header 'x-workspace-id: ${existingRow.workspaceId}'.`,
+          failedStages: ['workspace_create_receipt'],
+          modId: actualModId,
+          existingWorkspaceId: existingRow.workspaceId,
+          nextActor: 'agent',
+          action: `Use header 'x-workspace-id: ${existingRow.workspaceId}' for mod '${actualModId}'.`,
+        });
+      }
+    }
+    try {
+      requestedWorkspace = sanitizeWorkspace(importedWs);
+    } catch {
+      return respondFailure(400, 'WORKSPACE_CREATE_RECEIPT_FACTS_INVALID', 'Workspace creation request is invalid.');
+    }
+    provisionedModId = actualModId;
+    createOrigin = `agent:provision:${actor.keyId}`;
+    createClientId = rawClientId;
+    createIdentity = {
+      kind: 'agent',
+      keyId: actor.keyId,
+      ...(rawClientId ? { clientId: rawClientId } : {}),
+      version: ACTION_RECEIPT_RUNTIME_VERSION,
+    };
+  } else {
+    try { validateWorkspaceCreateBody(req.body); }
+    catch (error) { return respondFailure(400, 'WORKSPACE_CREATE_RECEIPT_FACTS_INVALID', error.message); }
+    const clientId = String(req.body?.clientId || req.headers['x-client-id'] || '').trim();
+    if (!/^client_[a-z0-9_-]{8,80}$/i.test(clientId)) {
+      return respondFailure(
+        400,
+        'CLIENT_ID_REQUIRED',
+        'Workspace creation requires a tab-scoped clientId.',
+      );
+    }
+    try {
+      requestedWorkspace = sanitizeWorkspace(
+        req.body?.workspace
+        || { ...DEFAULT_WORKSPACE, name: String(req.body?.name || 'Untitled_Workspace') },
+      );
+    } catch {
+      return respondFailure(
+        400,
+        'WORKSPACE_CREATE_RECEIPT_FACTS_INVALID',
+        'Workspace creation request is invalid.',
+      );
+    }
+    createOrigin = `studio:create:${clientId}`;
+    createClientId = clientId;
+    createIdentity = {
+      kind: 'studio',
+      clientId,
+      version: ACTION_RECEIPT_RUNTIME_VERSION,
+    };
   }
 
   try {
@@ -9204,13 +9424,9 @@ app.post('/api/agent/workspaces', async (req, res) => {
       captureProjection: projection => captureActionReceiptProjection(req, projection),
     }, {
       requestedWorkspace,
-      origin: `studio:create:${clientId}`,
+      origin: createOrigin,
       operationId,
-      identity: {
-        kind: 'studio',
-        clientId,
-        version: ACTION_RECEIPT_RUNTIME_VERSION,
-      },
+      identity: createIdentity,
       mayProceed: () => !responseUnavailable(),
     });
 
@@ -9228,8 +9444,9 @@ app.post('/api/agent/workspaces', async (req, res) => {
       res.locals.apiSubject = workspaceRecordSubject(result.record);
       return res.status(result.replayed ? 200 : 201).json({
         ...workspaceRegistry.summary(result.record),
+        ...(provisionedModId ? { modId: provisionedModId } : {}),
         workspace: result.record.workspace,
-        clientId,
+        clientId: createClientId || null,
         receipt: result.receipt,
         replayed: result.replayed,
       });
@@ -11494,7 +11711,7 @@ function importModFolder(absDir: string, previous?: ModWorkspace, sourceFolder =
   return { workspace, report };
 }
 
-type ResolvedModFolder = { abs: string; physical?: { directory: string; canonicalKey: string } } | { error: string; status: number };
+type ResolvedModFolder = { abs: string; physical?: { directory: string; canonicalKey: string } } | { error: string; status: number; code?: string };
 
 function resolveModFolder(reqPath: string, requestedRoot?: unknown, requirePhysicalChild = false): ResolvedModFolder {
   const resolved = resolveXsdConfig();
@@ -11522,6 +11739,16 @@ function resolveModFolder(reqPath: string, requestedRoot?: unknown, requirePhysi
     const abs = path.resolve(rootAbs, normalized);
     if (abs !== rootAbs && !abs.startsWith(rootAbs + path.sep)) continue;
     if (!fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) continue;
+    for (let parent = path.dirname(abs); parent !== rootAbs && parent.startsWith(rootAbs + path.sep); parent = path.dirname(parent)) {
+      if (hasImportManifest(parent)) {
+        const parentRel = path.relative(rootAbs, parent).replace(/\\/g, '/');
+        return {
+          error: `Mod folder "${rel}" is nested inside another X4 extension ("${parentRel}", which already has content.xml). Every X4 extension must be a top-level sibling folder under Mod Workspace, never inside another mod.`,
+          status: 409,
+          code: 'NESTED_MOD_FOLDER_FORBIDDEN',
+        };
+      }
+    }
     if (!requirePhysicalChild) return { abs };
     try {
       const physicalRoot = fs.realpathSync.native(rootAbs);
@@ -11596,7 +11823,7 @@ app.post("/api/agent/mod-folder/import", coordinatedSourceOperation((req, res) =
     if (parsed.ok === false) return res.status(400).json({ success: false, code: parsed.code, error: parsed.error });
     const { path: relativePath, root } = parsed.value;
     const r = resolveModFolder(relativePath, root);
-    if ('error' in r) return res.status(r.status).json({ error: r.error });
+    if ('error' in r) return res.status(r.status).json({ error: r.error, ...(r.code ? { code: r.code } : {}) });
     // B93.2: never 200 on a degenerate result. Pointing this at a root that is not a mod (or at a
     // whole library of mods) previously returned success with a multi-thousand-file garbage
     // workspace, which is worse than an error because it LOOKS like it worked.
@@ -22955,7 +23182,18 @@ function requestDeployOperation(req: express.Request) {
       code: 'DEPLOY_OPERATION_INPUT_INVALID', status: 400,
     });
   }
-  return deployReceiptIdentity({ kind: 'agent', id: actor.keyId }, { workspaceId: requestWorkspace(req).workspaceId, operationId });
+  const record = (req as express.Request & { __workspaceRecord?: WorkspaceRecord }).__workspaceRecord;
+  if (!record) {
+    if (actor.workspaceBinding !== 'unbound' && !actor.workspaceId) {
+      throw Object.assign(new Error('This legacy agent key is not bound to a workspace and cannot access workspace state.'), {
+        code: 'WORKSPACE_BINDING_REQUIRED', status: 403,
+      });
+    }
+    throw Object.assign(new Error('This stateful route requires an explicit workspaceId (x-workspace-id header, query, or body).'), {
+      code: 'WORKSPACE_ID_REQUIRED', status: 400,
+    });
+  }
+  return deployReceiptIdentity({ kind: 'agent', id: actor.keyId }, { workspaceId: record.workspaceId, operationId });
 }
 
 function openDeploymentProjectCheckStaging(input: {
@@ -23166,6 +23404,9 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
         }));
       }
     }
+    if (body.dryRun !== true && principal.kind === 'agent' && req.get('x-forge-operation-id') !== undefined) {
+      if (!resolveWorkspaceAuthority(req, res, true)) return;
+    }
     const operation = requestDeployOperation(req);
     const recorded = operation && readDeployOperationReceipt(actionReceiptStore, operation);
     if (recorded) {
@@ -23222,7 +23463,7 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
       if ('error' in r) {
         check('import', 'Mod source read', 'fail', r.error);
         return res.status(r.status).json(failWith('import', { error: r.error,
-          ...(body.root !== undefined && r.status === 400 ? { code: 'DEPLOY_INPUT_INVALID' } : {}) }));
+          ...(r.code ? { code: r.code } : body.root !== undefined && r.status === 400 ? { code: 'DEPLOY_INPUT_INVALID' } : {}) }));
       }
       selectedSource = r.selection;
       if (selectedSource && !lease?.ownsResource(selectedSource.canonicalKey)) {
@@ -23320,6 +23561,16 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
     const compiled = buildWorkspaceFileManifest(ws, freshMdIndex);
     const { modId, generatedCustomLuaPath, generatedFiles } = compiled;
     responseIdentity = { ...responseIdentity, modId };
+    const nestedManifests = Object.keys(compiled.files).filter(rel => rel.includes('/') && rel.toLowerCase().endsWith('/content.xml')).sort();
+    if (nestedManifests.length > 0) {
+      const detail = `Extension "${modId}" contains nested extension manifest(s) (${nestedManifests.slice(0, 3).join(', ')}). Each X4 extension must be a separate top-level folder under Mod Workspace, never nested inside another mod.`;
+      check('preflight', 'Nested extension check', 'fail', detail);
+      return res.status(409).json(failWith('preflight', {
+        code: 'NESTED_MOD_FOLDER_FORBIDDEN',
+        error: detail,
+        nestedManifests,
+      }));
+    }
     // Expected artifact hashes establish what will ship, not which agent workspace
     // is allowed to claim that deployment. Keep explicit Studio artifact workflows,
     // but bind agent previews and writes to the addressed workspace's current mod.
@@ -23335,10 +23586,42 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
       responseIdentity = { ...responseIdentity, workspaceId: addressed.workspaceId,
         workspaceModId, workspaceHash: addressed.head };
       if (modId !== workspaceModId) {
-        const detail = `This agent's addressed workspace is mod "${workspaceModId}", but the requested deployment is mod "${modId}". Use the workspace and bound key for the intended mod.`;
+        const actor = (req as express.Request & { __actor?: RequestActor }).__actor;
+        const isUnbound = actor?.workspaceBinding === 'unbound';
+        const keyWorkspaceBinding: AgentKeyWorkspaceBinding = isUnbound ? 'unbound' : 'bound';
+        const matchingWorkspaceId = isUnbound
+          ? (workspaceRegistry.list().find(row => {
+              const found = workspaceRegistry.lookup(row.workspaceId);
+              return found.ok && effectiveModId(activeBuildWorkspace(found.record.workspace)) === modId;
+            })?.workspaceId ?? null)
+          : undefined;
+        const canProvisionUnregistered = isUnbound && matchingWorkspaceId === null && (actor?.scope === 'deploy' || actor?.scope === 'all');
+        const nextActor: 'agent' | 'studio' = (isUnbound && matchingWorkspaceId !== null) || canProvisionUnregistered ? 'agent' : 'studio';
+        const action = isUnbound && matchingWorkspaceId !== null
+          ? `Retry this request with header 'x-workspace-id: ${matchingWorkspaceId}' targeting workspace '${matchingWorkspaceId}' for mod '${modId}'.`
+          : canProvisionUnregistered
+            ? `Provision a workspace for mod '${modId}' via POST /api/agent/workspaces with body { "path": "${modId}" } and an x-forge-operation-id header, then retry deploy-verify with the returned workspaceId in x-workspace-id.`
+            : isUnbound
+              ? `Ask the Studio owner in X4 Forge UI to open mod '${modId}' as a registered workspace, then retry with that workspace's x-workspace-id.`
+              : `Ask the Studio owner in X4 Forge UI (STUDIO_SESSION_REQUIRED) to open mod '${modId}' and mint a key bound to it, or mint an unbound account-level key in Agent Bridge -> Issue Agent Key.`;
+        const detail = isUnbound && matchingWorkspaceId !== null
+          ? `Addressed workspace "${addressed.workspaceId}" is mod "${workspaceModId}", but the requested deployment is mod "${modId}". Workspace "${matchingWorkspaceId}" already holds "${modId}"; retry with x-workspace-id: "${matchingWorkspaceId}".`
+          : canProvisionUnregistered
+            ? `Addressed workspace "${addressed.workspaceId}" is mod "${workspaceModId}", and mod "${modId}" has no workspace yet. ${action}`
+            : isUnbound
+              ? `Addressed workspace "${addressed.workspaceId}" is mod "${workspaceModId}", and no registered Forge workspace currently holds mod "${modId}". Ask the Studio owner to open "${modId}" first.`
+              : `This bound key is locked to workspace "${addressed.workspaceId}" (mod "${workspaceModId}") and cannot deploy mod "${modId}". ${action}`;
         check('preflight', 'Deployment workspace identity', 'fail', detail);
         return res.status(409).json(failWith('preflight', {
-          code: 'DEPLOY_WORKSPACE_MOD_MISMATCH', error: detail,
+          code: 'DEPLOY_WORKSPACE_MOD_MISMATCH',
+          error: detail,
+          addressedWorkspaceId: addressed.workspaceId,
+          addressedModId: workspaceModId,
+          requestedModId: modId,
+          keyWorkspaceBinding,
+          ...(isUnbound ? { matchingWorkspaceId } : {}),
+          nextActor,
+          action,
         }));
       }
     }

@@ -8,9 +8,11 @@
  */
 
 export type AgentKeyAuthorityMode = 'preset' | 'exact';
+export type AgentKeyWorkspaceBinding = 'bound' | 'unbound';
 
 export interface RequestedAgentKeyAuthority {
   authorityMode: AgentKeyAuthorityMode;
+  workspaceBinding?: AgentKeyWorkspaceBinding;
   capabilityIdentities?: readonly string[];
   allowedEffects?: readonly string[];
 }
@@ -40,6 +42,14 @@ export function createdAgentKeyMatchesRequestedAuthority(
 ): boolean {
   if (!isRecord(record) || typeof record.id !== 'string' || record.id.length === 0) return false;
   if (record.authorityMode !== undefined && record.authorityMode !== 'preset' && record.authorityMode !== 'exact') {
+    return false;
+  }
+  if (record.workspaceBinding !== undefined && record.workspaceBinding !== 'bound' && record.workspaceBinding !== 'unbound') {
+    return false;
+  }
+  if (requested.workspaceBinding === 'unbound') {
+    if (record.workspaceBinding !== 'unbound' || record.workspaceId !== undefined) return false;
+  } else if (record.workspaceBinding === 'unbound') {
     return false;
   }
   const receivedMode = record.authorityMode === undefined ? 'preset' : record.authorityMode;
@@ -177,6 +187,53 @@ export function runAgentKeyCreationContractSelftest(): {
           allowedEffects: ['read', 'analyze'],
         },
       }),
+    },
+    {
+      name: 'explicit unbound preset and exact receipts accepted',
+      pass: createdAgentKeyMatchesRequestedAuthority(
+        { authorityMode: 'preset', workspaceBinding: 'unbound' },
+        { id: 'key_unbound_preset', authorityMode: 'preset', workspaceBinding: 'unbound' },
+      ) && createdAgentKeyMatchesRequestedAuthority(
+        { ...exact, workspaceBinding: 'unbound' },
+        {
+          id: 'key_unbound_exact',
+          authorityMode: 'exact',
+          workspaceBinding: 'unbound',
+          capabilityConstraint: {
+            capabilityIdentities: ['project.validate@1'],
+            allowedEffects: ['read', 'analyze'],
+          },
+        },
+      ),
+    },
+    {
+      name: 'unbound receipt with workspaceId or missing binding rejected',
+      pass: !createdAgentKeyMatchesRequestedAuthority(
+        { authorityMode: 'preset', workspaceBinding: 'unbound' },
+        { id: 'key_unbound_with_ws', authorityMode: 'preset', workspaceBinding: 'unbound', workspaceId: 'ws_111111111111111111111111' },
+      ) && !createdAgentKeyMatchesRequestedAuthority(
+        { authorityMode: 'preset', workspaceBinding: 'unbound' },
+        { id: 'key_unbound_missing_flag', authorityMode: 'preset' },
+      ) && !createdAgentKeyMatchesRequestedAuthority(
+        { authorityMode: 'preset', workspaceBinding: 'unbound' },
+        { id: 'key_bound_sub', authorityMode: 'preset', workspaceBinding: 'bound' },
+      ),
+    },
+    {
+      name: 'bound or omitted binding rejects unbound substitute and unknown binding values',
+      pass: !createdAgentKeyMatchesRequestedAuthority(
+        { authorityMode: 'preset', workspaceBinding: 'bound' },
+        { id: 'key_unwanted_unbound', authorityMode: 'preset', workspaceBinding: 'unbound' },
+      ) && !createdAgentKeyMatchesRequestedAuthority(
+        { authorityMode: 'preset' },
+        { id: 'key_legacy_unwanted_unbound', authorityMode: 'preset', workspaceBinding: 'unbound' },
+      ) && !createdAgentKeyMatchesRequestedAuthority(
+        { authorityMode: 'preset' },
+        { id: 'key_bad_binding', authorityMode: 'preset', workspaceBinding: 'all' },
+      ) && createdAgentKeyMatchesRequestedAuthority(
+        { authorityMode: 'preset', workspaceBinding: 'bound' },
+        { id: 'key_bound_ok', authorityMode: 'preset', workspaceBinding: 'bound', workspaceId: 'ws_111111111111111111111111' },
+      ),
     },
   ];
   const passed = checks.filter(check => check.pass).length;

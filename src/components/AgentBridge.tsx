@@ -39,6 +39,7 @@ import {
 } from '../lib/forgeCapabilities';
 import {
   createdAgentKeyMatchesRequestedAuthority,
+  type AgentKeyWorkspaceBinding,
   type RequestedAgentKeyAuthority,
 } from '../../shared/agentKeyCreationContract';
 
@@ -129,6 +130,7 @@ export default function AgentBridge({
     id: string; label: string; scope: 'read' | 'write' | 'deploy' | 'all';
     createdAt: number; expiresAt: number | null; lastUsedAt: number | null;
     useCount: number; revokedAt: number | null; hashPrefix: string; workspaceId?: string;
+    workspaceBinding?: AgentKeyWorkspaceBinding;
     capabilityConstraint?: { capabilityIdentities: string[]; allowedEffects: string[] };
     configurationGrant?: {
       fields: string[];
@@ -172,10 +174,11 @@ export default function AgentBridge({
   const [newKeyLabel, setNewKeyLabel] = useState<string>('');
   const [newKeyScope, setNewKeyScope] = useState<'read' | 'write' | 'deploy' | 'all'>('write');
   const [newKeyTtl, setNewKeyTtl] = useState<string>('7d');
+  const [newKeyWorkspaceBinding, setNewKeyWorkspaceBinding] = useState<AgentKeyWorkspaceBinding>('unbound');
   const [customKeyAuthority, setCustomKeyAuthority] = useState(false);
   const [selectedCapabilityIdentities, setSelectedCapabilityIdentities] = useState<string[]>([]);
   const [selectedAllowedEffects, setSelectedAllowedEffects] = useState<string[]>([]);
-  const [createdKey, setCreatedKey] = useState<{ token: string; label: string; contractOnly: boolean } | null>(null);
+  const [createdKey, setCreatedKey] = useState<{ token: string; label: string; contractOnly: boolean; workspaceBinding: AgentKeyWorkspaceBinding } | null>(null);
   const [configAccessRequests, setConfigAccessRequests] = useState<ConfigurationAccessRequestRow[]>([]);
   const [configAccessInstance, setConfigAccessInstance] = useState<{ profileId: string; pid: number; startedAt: string } | null>(null);
   const [configAccessBusyId, setConfigAccessBusyId] = useState<string>('');
@@ -334,8 +337,9 @@ export default function AgentBridge({
           authorityMode: 'exact',
           capabilityIdentities: [...selectedCapabilityIdentities].sort(),
           allowedEffects: selectedAllowedEffects,
+          workspaceBinding: newKeyWorkspaceBinding,
         }
-        : { authorityMode: 'preset' };
+        : { authorityMode: 'preset', workspaceBinding: newKeyWorkspaceBinding };
       const r = await fetch('/api/agent/keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -373,13 +377,14 @@ export default function AgentBridge({
         token: d.token,
         label: d.record?.label || newKeyLabel,
         contractOnly: d.record?.authorityMode === 'exact',
+        workspaceBinding: d.record?.workspaceBinding === 'unbound' ? 'unbound' : 'bound',
       });
       setNewKeyLabel('');
       await loadAgentKeys();
     } catch (e) {
       setKeysError(e instanceof Error ? e.message : String(e));
     }
-  }, [newKeyLabel, newKeyScope, newKeyTtl, customKeyAuthority, selectedCapabilityIdentities, selectedAllowedEffects, loadAgentKeys]);
+  }, [newKeyLabel, newKeyScope, newKeyTtl, newKeyWorkspaceBinding, customKeyAuthority, selectedCapabilityIdentities, selectedAllowedEffects, loadAgentKeys]);
 
   const revokeAgentKey = useCallback(async (id: string) => {
     setKeysError('');
@@ -1538,6 +1543,16 @@ export default function AgentBridge({
                   <option value="30d">expires: 30 days</option>
                   <option value="never">expires: never</option>
                 </select>
+                <select
+                  data-testid="agent-key-workspace-binding"
+                  value={newKeyWorkspaceBinding}
+                  onChange={(e) => setNewKeyWorkspaceBinding(e.target.value as AgentKeyWorkspaceBinding)}
+                  className="bg-black/40 border border-white/10 rounded px-2 py-1.5 text-slate-200 font-mono text-[11px] outline-none"
+                  title="workspace-bound locks this key to the current workspace; account-level (unbound) allows addressing any registered workspace via x-workspace-id"
+                >
+                  <option value="unbound">binding: all workspaces (recommended)</option>
+                  <option value="bound">binding: lock to workspace ({workspaceId.slice(-6)})</option>
+                </select>
                 <button
                   data-testid="agent-key-create"
                   onClick={() => void createAgentKey()}
@@ -1626,7 +1641,8 @@ export default function AgentBridge({
                 read = inspect only · write = edit/compile/validate/package (no deploys, no spend) ·
                 deploy = exact reviewed deploy/recovery, guarded filesystem, and caller-key AI routes. Credentials,
                 settings, GitHub, Steam handoff, human receipts, and command execution always require the Studio.
-                Every key is bound to <code>{workspaceId}</code> and follows the current policy.
+                Workspace-bound keys lock to <code>{workspaceId}</code>; account-level (unbound) keys address any
+                registered workspace via <code>x-workspace-id</code>. All keys follow the current policy.
               </p>
               {agentAuthority && (
                 <p data-testid="agent-authority-policy" className="text-slate-400 text-[11px] font-mono">
@@ -1661,7 +1677,11 @@ export default function AgentBridge({
                   </button>
                 </div>
                 <p className="text-[11px] text-amber-200/80 font-mono">
-                  Use both <code>Authorization: Bearer {'<key>'}</code> and <code>x-workspace-id: {workspaceId}</code>.
+                  {createdKey.workspaceBinding === 'unbound' ? (
+                    <>Account-level (unbound) key: pass <code>Authorization: Bearer {'<key>'}</code> plus <code>x-workspace-id: {'<target-workspace-id>'}</code> on workspace-scoped requests (discover workspaces via <code>GET /api/agent/workspaces</code>).</>
+                  ) : (
+                    <>Use both <code>Authorization: Bearer {'<key>'}</code> and <code>x-workspace-id: {workspaceId}</code>.</>
+                  )}
                 </p>
                 {createdKey.contractOnly && (
                   <p data-testid="agent-key-created-contract-only" className="text-[11px] text-sky-200 font-mono">
@@ -1692,9 +1712,9 @@ export default function AgentBridge({
                     return (
                       <div key={k.id} className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded border px-2 py-1.5 font-mono text-[11px] ${dead ? 'border-white/5 bg-black/20 text-slate-500' : 'border-white/10 bg-black/30 text-slate-300'}`}>
                         <span className={`font-bold ${dead ? '' : 'text-white'}`}>{k.label}</span>
-                        <span className={`px-1.5 rounded border ${k.scope === 'deploy' ? 'border-red-500/40 text-red-300' : k.scope === 'write' ? 'border-sky-500/40 text-sky-300' : 'border-emerald-500/40 text-emerald-300'}`}>{k.scope}</span>
+                        <span className={`px-1.5 rounded border ${k.scope === 'all' ? 'border-amber-500/40 text-amber-300' : k.scope === 'deploy' ? 'border-red-500/40 text-red-300' : k.scope === 'write' ? 'border-sky-500/40 text-sky-300' : 'border-emerald-500/40 text-emerald-300'}`}>{k.scope}</span>
                         <span>#{k.hashPrefix}</span>
-                        <span>{k.workspaceId ? `workspace ${k.workspaceId.slice(-6)}` : 'legacy unbound'}</span>
+                        <span>{k.workspaceBinding === 'unbound' ? 'all workspaces (unbound)' : k.workspaceId ? `workspace ${k.workspaceId.slice(-6)}` : 'legacy unbound'}</span>
                         {k.capabilityConstraint && (
                           <span
                             data-testid={`agent-key-contract-${k.label}`}

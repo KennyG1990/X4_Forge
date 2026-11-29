@@ -2867,7 +2867,7 @@
       "method": "POST",
       "template": "/api/agent/workspaces",
       "owner": "agent-api",
-      "resourceClass": "cross-workspace-session",
+      "resourceClass": "configured-root",
       "sourceRef": "config/forge-route-dispositions.json#/routes/POST ~1api~1agent~1workspaces",
       "integrationBatch": "W3B1",
       "history": "visible",

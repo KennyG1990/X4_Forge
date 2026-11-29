@@ -38,19 +38,25 @@ import {
 } from './agentCapabilityAuthority';
 import type { ForgeCapabilityEffect } from './forgeCapabilities';
 import { atomicWriteJson, type AtomicWriteOptions } from './workspaceState';
-import { runAgentKeyCreationContractSelftest } from '../../shared/agentKeyCreationContract';
+import {
+  runAgentKeyCreationContractSelftest,
+  type AgentKeyWorkspaceBinding,
+} from '../../shared/agentKeyCreationContract';
 import {
   cloneConfigurationGrant, createConfigurationGrant, isConfigurationGrant,
   CONFIGURATION_GRANT_MAX_KEYS, type ConfigurationGrant, type ConfigurationGrantInstance,
 } from './configurationGrant';
 
 export type { AgentKeyScope, AgentRouteAuthorityDecision } from './agentAuthority';
+export type { AgentKeyWorkspaceBinding } from '../../shared/agentKeyCreationContract';
 
 export interface AgentKeyRecord {
   id: string;
   label: string;
   scope: AgentKeyScope;
-  /** ADR-F5: immutable workspace authority. Missing only on pre-migration legacy keys. */
+  /** Explicit account-level keys omit workspaceId and set 'unbound'; bound/legacy omit or set 'bound'. */
+  workspaceBinding?: AgentKeyWorkspaceBinding;
+  /** ADR-F5: immutable workspace authority. Missing only on pre-migration legacy keys or explicit 'unbound' keys. */
   workspaceId?: string;
   /** B118: absent preserves preset compatibility; present is immutable create-time narrowing. */
   capabilityConstraint?: AgentCapabilityConstraint;
@@ -71,6 +77,7 @@ export interface AgentKeyVerify {
   id?: string;
   label?: string;
   scope?: AgentKeyScope;
+  workspaceBinding?: AgentKeyWorkspaceBinding;
   workspaceId?: string;
   capabilityConstraint?: AgentCapabilityConstraint;
   configurationGrant?: ConfigurationGrant;
@@ -85,6 +92,7 @@ export interface AgentKeyStore {
     workspaceId?: string,
     capabilityConstraint?: AgentCapabilityConstraint,
     configurationGrant?: unknown,
+    workspaceBinding?: AgentKeyWorkspaceBinding,
   ): { token: string; record: AgentKeyRecord };
   verify(token: string, atMs?: number): AgentKeyVerify;
   revoke(id: string): boolean;
@@ -136,9 +144,12 @@ function isAgentKeyRecord(value: unknown): value is AgentKeyRecord {
     Array.isArray(constraint.allowedEffects) &&
     constraint.allowedEffects.every(effect => typeof effect === 'string' && /^[a-z][a-z0-9-]*$/.test(effect)) &&
     new Set(constraint.allowedEffects).size === constraint.allowedEffects.length);
+  const bindingValid = (row.workspaceBinding === undefined || row.workspaceBinding === 'bound')
+    ? (row.workspaceId === undefined || /^ws_[a-f0-9]{24}$/i.test(row.workspaceId))
+    : row.workspaceBinding === 'unbound' && row.workspaceId === undefined;
   return typeof row.id === 'string' && typeof row.label === 'string' &&
     (row.scope === 'read' || row.scope === 'write' || row.scope === 'deploy' || row.scope === 'all') &&
-    (row.workspaceId === undefined || /^ws_[a-f0-9]{24}$/i.test(row.workspaceId)) &&
+    bindingValid &&
     constraintValid && grantValid &&
     typeof row.tokenHash === 'string' && /^[a-f0-9]{64}$/.test(row.tokenHash) &&
     typeof row.createdAt === 'number' && Number.isFinite(row.createdAt) &&
@@ -210,8 +221,17 @@ export function createAgentKeyStore(opts: StoreOptions): AgentKeyStore {
   load();
 
   return {
-    create(label: string, scope: AgentKeyScope, ttlMs: number | null, workspaceId?: string, capabilityConstraint?: AgentCapabilityConstraint, configurationRequest?: unknown) {
+    create(label: string, scope: AgentKeyScope, ttlMs: number | null, workspaceId?: string, capabilityConstraint?: AgentCapabilityConstraint, configurationRequest?: unknown, workspaceBinding?: AgentKeyWorkspaceBinding) {
       load();
+      if (workspaceBinding !== undefined && workspaceBinding !== 'bound' && workspaceBinding !== 'unbound') {
+        throw new Error('Agent key workspaceBinding is invalid.');
+      }
+      if (workspaceBinding === 'unbound' && workspaceId !== undefined) {
+        throw new Error('Unbound agent keys cannot specify a workspaceId.');
+      }
+      if (workspaceBinding === 'bound' && !workspaceId) {
+        throw new Error('Bound agent keys require a valid workspaceId.');
+      }
       if (workspaceId !== undefined && !/^ws_[a-f0-9]{24}$/i.test(workspaceId)) {
         throw new Error('Agent key workspaceId is malformed.');
       }
@@ -243,6 +263,7 @@ export function createAgentKeyStore(opts: StoreOptions): AgentKeyStore {
         id: `key_${at.toString(36)}_${randomHex(4)}`,
         label: String(label || 'unnamed').slice(0, 60),
         scope,
+        ...(workspaceBinding === 'unbound' ? { workspaceBinding: 'unbound' as const } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         ...(normalizedConstraint.constraint ? { capabilityConstraint: normalizedConstraint.constraint } : {}),
         ...(configurationGrant ? { configurationGrant } : {}),
@@ -285,6 +306,7 @@ export function createAgentKeyStore(opts: StoreOptions): AgentKeyStore {
         id: rec.id,
         label: rec.label,
         scope: rec.scope,
+        ...(rec.workspaceBinding ? { workspaceBinding: rec.workspaceBinding } : {}),
         workspaceId: rec.workspaceId,
         ...(rec.configurationGrant ? { configurationGrant: cloneConfigurationGrant(rec.configurationGrant) } : {}),
         ...(rec.capabilityConstraint ? {
@@ -428,6 +450,17 @@ export function runAgentKeysSelftest(): { pass: boolean; checks: Array<{ name: s
   let malformedBindingRejected = false;
   try { store.create('bad binding', 'read', null, 'not-a-workspace'); } catch { malformedBindingRejected = true; }
   ok('malformed_workspace_binding_rejected', malformedBindingRejected);
+  const unbound = store.create('unbound-master', 'all', AGENT_KEY_TTLS['1h'], undefined, undefined, undefined, 'unbound');
+  const unboundVerify = store.verify(unbound.token, T0 + 1000);
+  ok('unbound_account_key_roundtrip',
+    unboundVerify.ok === true && unboundVerify.workspaceBinding === 'unbound' && unboundVerify.workspaceId === undefined
+    && store.list().find(row => row.id === unbound.record.id)?.workspaceBinding === 'unbound'
+    && store.list().find(row => row.id === unbound.record.id)?.workspaceId === undefined);
+  let unboundWithWorkspaceRejected = false;
+  try { store.create('bad unbound', 'all', null, 'ws_111111111111111111111111', undefined, undefined, 'unbound'); } catch { unboundWithWorkspaceRejected = true; }
+  let boundWithoutWorkspaceRejected = false;
+  try { store.create('bad bound', 'write', null, undefined, undefined, undefined, 'bound'); } catch { boundWithoutWorkspaceRejected = true; }
+  ok('contradictory_workspace_binding_rejected_before_create', unboundWithWorkspaceRejected && boundWithoutWorkspaceRejected);
 
   const constrained = store.create('contract-only', 'write', null, 'ws_111111111111111111111111', {
     capabilityIdentities: ['workspace.compile@2'],
@@ -641,8 +674,10 @@ export function runAgentKeysSelftest(): { pass: boolean; checks: Array<{ name: s
     try { fs.rmSync(tmpFile, { force: true }); } catch { /* ignore */ }
     const s1 = createAgentKeyStore({ file: tmpFile, now: () => T0 });
     const k = s1.create('persisted', 'read', null);
+    const kUnbound = s1.create('persisted-unbound', 'all', null, undefined, undefined, undefined, 'unbound');
     const s2 = createAgentKeyStore({ file: tmpFile, now: () => T0 });
-    ok('persistence_round_trip', s2.verify(k.token, T0).ok === true);
+    const kUnboundVerify = s2.verify(kUnbound.token, T0);
+    ok('persistence_round_trip', s2.verify(k.token, T0).ok === true && kUnboundVerify.ok === true && kUnboundVerify.workspaceBinding === 'unbound' && kUnboundVerify.workspaceId === undefined);
     const fileRaw = fs.readFileSync(tmpFile, 'utf8');
     ok('store_writes_v3_and_never_contains_plaintext', JSON.parse(fileRaw).version === 3 && !fileRaw.includes(k.token));
     for (const version of [1, 2]) {
@@ -714,6 +749,11 @@ export function runAgentKeysSelftest(): { pass: boolean; checks: Array<{ name: s
     let invalidShapeRejected = false;
     try { invalidShape.create('must-not-overwrite-shape', 'read', null); } catch (error) { invalidShapeRejected = /invalid shape/.test(String(error)); }
     ok('invalid_shape_refuses_mutation', invalidShapeRejected && fs.readFileSync(tmpFile, 'utf8') === '{"keys":"not-an-array"}');
+    writeInvalidStore('{"version":3,"keys":[{"id":"broken","label":"x","scope":"all","workspaceBinding":"unbound","workspaceId":"ws_111111111111111111111111","tokenHash":"' + 'a'.repeat(64) + '","createdAt":1,"expiresAt":null,"lastUsedAt":null,"useCount":0,"revokedAt":null}]}');
+    const badUnboundStore = createAgentKeyStore({ file: tmpFile, now: () => T0 + 5 });
+    let badUnboundRejected = false;
+    try { badUnboundStore.create('must-not-overwrite-bad-unbound', 'read', null); } catch (error) { badUnboundRejected = /invalid shape/.test(String(error)); }
+    ok('corrupt_unbound_with_workspace_refuses_mutation', badUnboundRejected && badUnboundStore.verify(k.token, T0 + 5).reason === 'unknown');
     writeInvalidStore('{"version":1,"keys":[{"id":"broken"}]}');
     const invalidRecord = createAgentKeyStore({ file: tmpFile, now: () => T0 + 5 });
     let invalidRecordRejected = false;

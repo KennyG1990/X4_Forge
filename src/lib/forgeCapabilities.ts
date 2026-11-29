@@ -7728,7 +7728,7 @@ export const FORGE_UI_ACTION_PARITY_CENSUS: readonly ForgeUiActionParityRowV1[] 
       globalActions: ['workspace-switcher', 'reset-workspace'],
     },
     ownerIssue: '#19',
-    missingBehavior: 'Agent keys are workspace-bound by design (ADR-F5), POST /api/agent/workspaces and parked-draft recovery are Studio-session-only, and MCP has no workspace creation/reset/conflict-resolution projection.',
+    missingBehavior: 'Unbound deploy/all agent keys can provision sibling mod folders via POST /api/agent/workspaces; blank-canvas workspace creation and parked-draft recovery remain Studio-session-only, and MCP has no workspace creation/reset/conflict-resolution projection.',
   },
 ];
 

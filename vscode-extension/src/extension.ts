@@ -77,6 +77,7 @@ import {
 } from "./nativeEditorBridge";
 import {
   createdAgentKeyMatchesRequestedAuthority,
+  type AgentKeyWorkspaceBinding,
   type RequestedAgentKeyAuthority,
 } from "../../shared/agentKeyCreationContract";
 import {
@@ -1789,10 +1790,27 @@ export function activate(context: vscode.ExtensionContext): void {
               { label: "read", description: "reviewed inspection and deterministic analysis routes" },
               { label: "write", description: "guarded authoring / compile / validate / package — no deploys or spend" },
               { label: "deploy", description: "exact deploy / recovery / guarded filesystem / caller-key AI routes; no administration" },
+              { label: "all", description: "master agent scope — every route any agent scope may use; no Studio administration" },
             ],
             { placeHolder: "Key scope" },
           );
           if (!scope) { commandOutcome = 'cancelled'; return; }
+          const bindingPick = await vscode.window.showQuickPick(
+            [
+              {
+                label: "All workspaces (recommended)",
+                description: "Addresses any registered workspace via x-workspace-id; fails closed if x-workspace-id is omitted.",
+                binding: 'unbound' as AgentKeyWorkspaceBinding,
+              },
+              {
+                label: "This workspace only",
+                description: "Locks key to the currently active Forge workspace.",
+                binding: 'bound' as AgentKeyWorkspaceBinding,
+              },
+            ],
+            { placeHolder: "Workspace binding" },
+          );
+          if (!bindingPick) { commandOutcome = 'cancelled'; return; }
           const authorityMode = await vscode.window.showQuickPick(
             [
               { label: "Preset (recommended)", description: "Follow the current reviewed routes for this scope.", mode: 'preset' as const },
@@ -1818,7 +1836,8 @@ export function activate(context: vscode.ExtensionContext): void {
               effectOptions?: string[];
             };
             if (!optionsResponse.ok) throw new Error(optionsData.error || `HTTP ${optionsResponse.status}`);
-            const eligible = (optionsData.capabilityOptions || []).filter(option => option.agentScopes.includes(scope.label));
+            const eligible = (optionsData.capabilityOptions || []).filter(option =>
+              scope.label === 'all' ? option.agentScopes.length > 0 : option.agentScopes.includes(scope.label));
             const pickedCapabilities = await vscode.window.showQuickPick(
               eligible.map(option => ({
                 label: option.title,
@@ -1867,8 +1886,8 @@ export function activate(context: vscode.ExtensionContext): void {
           );
           if (!ttl) { commandOutcome = 'cancelled'; return; }
           const requestedAuthority: RequestedAgentKeyAuthority = authorityMode.mode === 'exact'
-            ? { authorityMode: 'exact', capabilityIdentities: capabilityIdentities || [], allowedEffects: allowedEffects || [] }
-            : { authorityMode: 'preset' };
+            ? { authorityMode: 'exact', capabilityIdentities: capabilityIdentities || [], allowedEffects: allowedEffects || [], workspaceBinding: bindingPick.binding }
+            : { authorityMode: 'preset', workspaceBinding: bindingPick.binding };
           const res = await fetch(`${handle.baseUrl}/api/agent/keys`, {
             method: "POST",
             headers: freshActionOperationHeaders(backendApiHeaders(handle, true)),
@@ -1882,6 +1901,8 @@ export function activate(context: vscode.ExtensionContext): void {
             error?: string;
             record?: {
               id?: string;
+              workspaceId?: unknown;
+              workspaceBinding?: unknown;
               authorityMode?: string;
               capabilityConstraint?: { capabilityIdentities?: unknown; allowedEffects?: unknown };
             };
@@ -1911,11 +1932,11 @@ export function activate(context: vscode.ExtensionContext): void {
             );
           }
           await vscode.env.clipboard.writeText(token);
-          log(`agent key created: label="${label.trim()}" scope=${scope.label} ttl=${ttl.label} authority=${requestedAuthority.authorityMode === 'exact' ? `contract-only:${capabilityIdentities?.length || 0}` : 'preset'}`);
-          log(`  endpoint: ${handle.baseUrl}/api  ·  header: Authorization: Bearer <key on your clipboard>`);
+          log(`agent key created: label="${label.trim()}" scope=${scope.label} binding=${bindingPick.binding} ttl=${ttl.label} authority=${requestedAuthority.authorityMode === 'exact' ? `contract-only:${capabilityIdentities?.length || 0}` : 'preset'}`);
+          log(`  endpoint: ${handle.baseUrl}/api  ·  header: Authorization: Bearer <key on your clipboard>${bindingPick.binding === 'unbound' ? '  ·  also pass x-workspace-id: <target>' : ''}`);
           void vscode.window
             .showInformationMessage(
-              `X4 Forge: key "${label.trim()}" (${scope.label}, ${ttl.label}${requestedAuthority.authorityMode === 'exact' ? ', contract-only' : ', preset'}) copied to clipboard — it will not be shown again. Endpoint: ${handle.baseUrl}`,
+              `X4 Forge: key "${label.trim()}" (${scope.label}, ${bindingPick.binding}, ${ttl.label}${requestedAuthority.authorityMode === 'exact' ? ', contract-only' : ', preset'}) copied to clipboard — it will not be shown again. Endpoint: ${handle.baseUrl}`,
               "Show Logs",
             )
             .then((pick) => pick === "Show Logs" && output.show(true));

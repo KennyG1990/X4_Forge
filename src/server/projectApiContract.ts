@@ -136,10 +136,13 @@ function workspaceShape(value: unknown, partial = false, allowClear = false): vo
 
 /** Invoke inside the existing creation receipt flow, not before it in generic middleware. */
 export function validateWorkspaceCreateBody(value: unknown): void {
-  fields(value, ['clientId', 'workspaceId', 'name', 'workspace'], 'Body');
+  fields(value, ['clientId', 'workspaceId', 'name', 'workspace', 'path', 'modId', 'reason'], 'Body');
   stringField(value, 'clientId', { max: 256 });
   stringField(value, 'workspaceId', { pattern: /^ws_[a-f0-9]{24}$/i });
   stringField(value, 'name', { max: 8192, empty: true });
+  stringField(value, 'path', { max: 256 });
+  stringField(value, 'modId', { max: 128 });
+  stringField(value, 'reason', { max: 512, empty: true });
   if (Object.hasOwn(value, 'workspace')) workspaceShape(value.workspace);
 }
 
