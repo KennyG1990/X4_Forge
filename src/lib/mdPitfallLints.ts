@@ -204,9 +204,10 @@ function hasXmlAttribute(element: ElementLike, name: string): boolean {
 const UNITLESS_NUMBER = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)f?$/i;
 const STORAGE = /^(?:([A-Za-z_]\w*|\$[A-Za-z_]\w*)\.)?(\$[A-Za-z_]\w*)$/;
 const CONDITIONAL_ACTIONS = new Set(['do_if', 'do_elseif', 'do_else']);
-// <signal_cue> dispatches only after the current cue actions complete (md.xsd:4282),
-// whereas <signal_cue_instantly>, <reset_cue>, <cancel_cue>, and <include_actions> act inline.
-const OPAQUE_OR_INLINE_ACTIONS = new Set(['opaque_effect', 'include_actions', 'signal_cue_instantly', 'reset_cue', 'cancel_cue']);
+// <signal_cue>, <reset_cue>, and <cancel_cue> take effect only after the current cue actions complete (md.xsd),
+// whereas <include_actions> acts inline in the caller scope and <signal_cue_instantly> synchronously runs cue listeners.
+const INLINE_CALLER_SCOPE_ACTIONS = new Set(['opaque_effect', 'include_actions']);
+const OPAQUE_OR_INLINE_ACTIONS = new Set(['opaque_effect', 'include_actions', 'signal_cue_instantly']);
 
 interface NumericFact {
   line?: number;
@@ -465,9 +466,17 @@ function findGuaranteedLocalOutputs(action: Element): string[] {
     const target = LOCAL_VARIABLE.exec(action.getAttribute('groupname')?.trim() || '')?.[1];
     return target ? [target] : [];
   }
-  if (tag === 'get_threat_score') {
+  if (tag === 'get_threat_score' || tag === 'get_safe_pos' || tag === 'get_factions_by_tag') {
     const target = LOCAL_VARIABLE.exec(action.getAttribute('result')?.trim() || '')?.[1];
     return target ? [target] : [];
+  }
+  if (tag === 'clamp_equipment_amount') {
+    const out: string[] = [];
+    for (const attr of ['resultammo', 'resultunits']) {
+      const target = LOCAL_VARIABLE.exec(action.getAttribute(attr)?.trim() || '')?.[1];
+      if (target) out.push(target);
+    }
+    return out;
   }
   if (tag === 'substitute_text') {
     if (!(action.getAttribute('source') ?? '').trim()) return [];
@@ -486,23 +495,41 @@ function findGuaranteedLocalOutputs(action: Element): string[] {
       if (target) out.add(target);
     }
   }
+  if (tag === 'find_cluster_in_range') {
+    const distTarget = LOCAL_VARIABLE.exec(action.getAttribute('distances')?.trim() || '')?.[1];
+    if (distTarget) out.add(distTarget);
+  }
   return [...out];
+}
+
+function groupChoiceArmSlices(children: readonly Element[]): Element[][] {
+  const slices: Element[][] = [];
+  for (let i = 0; i < children.length; i++) {
+    if (!children[i].namespaceURI && children[i].tagName === 'do_if') {
+      let end = i + 1;
+      while (end < children.length && !children[end].namespaceURI && ['do_elseif', 'do_else'].includes(children[end].tagName)) end++;
+      slices.push(children.slice(i, end));
+      i = end - 1;
+    } else {
+      slices.push([children[i]]);
+    }
+  }
+  return slices;
 }
 
 function containsValuelessReturnOrInlineAction(subtree: Element): boolean {
   for (const node of [subtree, ...Array.from(subtree.getElementsByTagName('*'))]) {
-    if (node.namespaceURI || OPAQUE_OR_INLINE_ACTIONS.has(node.tagName)) return true;
+    if (node.namespaceURI || INLINE_CALLER_SCOPE_ACTIONS.has(node.tagName)) return true;
     if (node.tagName === 'return' && !node.getAttribute('value')?.trim()) return true;
   }
   return false;
 }
 
-function doesLibraryGuaranteeReturnValue(container: Element, depth = 0): boolean {
+function doesActionSliceGuaranteeReturnValue(children: readonly Element[], depth = 0): boolean {
   if (depth >= MAX_VARIABLE_BRANCH_DEPTH) return false;
-  const children = Array.from(container.children);
   for (let i = 0; i < children.length; i++) {
     const child = children[i];
-    if (child.namespaceURI || OPAQUE_OR_INLINE_ACTIONS.has(child.tagName)) return false;
+    if (child.namespaceURI || INLINE_CALLER_SCOPE_ACTIONS.has(child.tagName)) return false;
     if (child.tagName === 'return') {
       if (!child.getAttribute('value')?.trim()) return false;
       if (!child.hasAttribute('chance')) return true;
@@ -510,7 +537,7 @@ function doesLibraryGuaranteeReturnValue(container: Element, depth = 0): boolean
     }
     if (child.tagName === 'do_if') {
       let after = i + 1;
-      while (['do_elseif', 'do_else'].includes(children[after]?.tagName)) after++;
+      while (after < children.length && !children[after].namespaceURI && ['do_elseif', 'do_else'].includes(children[after].tagName)) after++;
       const arms = children.slice(i, after);
       i = after - 1;
       if (arms.some(arm => containsValuelessReturnOrInlineAction(arm))) return false;
@@ -522,9 +549,23 @@ function doesLibraryGuaranteeReturnValue(container: Element, depth = 0): boolean
       }
       continue;
     }
+    if (child.tagName === 'do_any') {
+      if (containsValuelessReturnOrInlineAction(child)) return false;
+      const armSlices = groupChoiceArmSlices(Array.from(child.children));
+      if (!child.hasAttribute('chance') && hasOnlyAttributes(child, ['comment']) && armSlices.length > 0
+        && !armSlices.some(slice => slice.some(el => el.hasAttribute('chance') || el.hasAttribute('weight')))
+        && armSlices.every(slice => doesActionSliceGuaranteeReturnValue(slice, depth + 1))) {
+        return true;
+      }
+      continue;
+    }
     if (containsValuelessReturnOrInlineAction(child)) return false;
   }
   return false;
+}
+
+function doesLibraryGuaranteeReturnValue(container: Element, depth = 0): boolean {
+  return doesActionSliceGuaranteeReturnValue(Array.from(container.children), depth);
 }
 
 /** Build possible-writer authority, not an assertion that entry state is empty. */
@@ -701,7 +742,7 @@ export function buildMdVariableAvailabilityContext(
       const unresolvedSpec = !structural && !!declaredSpec && (!declaredSpec.resolved || declaredSpec.openAttributes
         || Array.from(element.attributes).some(attribute => {
           const role = declaredSpec.attributes.get(attribute.name);
-          return !!role && !role.type;
+          return !!role && !role.type && !role.baseType && !role.enumValues?.length;
         }));
       const spec = unresolvedSpec ? undefined : declaredSpec;
       if (unresolvedSpec && block) gap(file.file, 'unresolved_schema', element);
@@ -762,7 +803,7 @@ export function buildMdVariableAvailabilityContext(
         }
       }
       const action: MdAvailabilityAction = { order, destinations, unknownVariables,
-        ...(spec && !OPAQUE_OR_INLINE_ACTIONS.has(element.tagName) ? { knownDeclaration: true } : {}),
+        ...(spec && !INLINE_CALLER_SCOPE_ACTIONS.has(element.tagName) ? { knownDeclaration: true } : {}),
         ...(guaranteedOutputs ? { guaranteedOutputs } : {}),
         opaque: unsupported || destinations.some(target => target.initializes && !target.variable) };
       const operation = element.getAttribute('operation');
@@ -866,6 +907,9 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
   type InitialValue = { kind: 'present' | 'potential' | 'unknown' | 'unavailable'; joined?: boolean };
   type InitialFlow = { facts: Map<string, InitialValue>; potential: boolean };
   let activeCue: MdAvailabilityCue | undefined;
+  let isolatedLibraryFrame = false;
+  const invalidatesLocalFlow = (tagName: string) =>
+    (isolatedLibraryFrame ? INLINE_CALLER_SCOPE_ACTIONS : OPAQUE_OR_INLINE_ACTIONS).has(tagName);
   const activeAuthority = () => activeCue ? availabilityOwn(projectAvailability?.authority, activeCue.namespace) : undefined;
   const initialValue = (flow: InitialFlow, variable: string): InitialValue => {
     const established = flow.facts.get(variable);
@@ -922,7 +966,7 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
     const removed = new Set<string>();
     let clearAll = false;
     for (const node of Array.from(loopEl.getElementsByTagName('*'))) {
-      if (node.namespaceURI || OPAQUE_OR_INLINE_ACTIONS.has(node.tagName)) {
+      if (node.namespaceURI || invalidatesLocalFlow(node.tagName)) {
         clearAll = true;
         break;
       }
@@ -969,8 +1013,8 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
         for (const { variable, offset } of strictLocalReads(descAttr.value)) unavailableRead(descAttr, variable, offset);
       }
       const childUnsafe = action.children.length > 0 && Array.from(action.getElementsByTagName('*')).some(child =>
-        child.namespaceURI || child.tagName === 'remove_value' || OPAQUE_OR_INLINE_ACTIONS.has(child.tagName));
-      if (fact?.knownDeclaration && !action.namespaceURI && !childUnsafe) {
+        child.namespaceURI || child.tagName === 'remove_value' || invalidatesLocalFlow(child.tagName));
+      if (fact?.knownDeclaration && !action.namespaceURI && !invalidatesLocalFlow(action.tagName) && !childUnsafe) {
         if (action.tagName === 'remove_value') {
           const removeRaw = action.getAttribute('name')?.trim() || '';
           if (removeRaw && isSubMemberDestination(removeRaw)) {
@@ -1065,9 +1109,7 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
     }
   }
 
-  function scanActions(container: Element | undefined, absent: Map<string, AbsenceReason>, cue: string | undefined, depth: number, initial?: InitialFlow, allowAbsence = true): Map<string, AbsenceReason> {
-    if (!container) return absent;
-    const actions = Array.from(container.children);
+  function scanActionList(actions: readonly Element[], absent: Map<string, AbsenceReason>, cue: string | undefined, depth: number, initial?: InitialFlow, allowAbsence = true): Map<string, AbsenceReason> {
     for (let index = 0; index < actions.length; index++) {
       const action = actions[index];
       if (action.namespaceURI) {
@@ -1168,6 +1210,34 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
         joinInitial(initial, presentInitial, absentInitial);
         continue;
       }
+      if (action.tagName === 'do_any') {
+        if (depth >= MAX_VARIABLE_BRANCH_DEPTH || !initial) {
+          inspectUnmodeled(action);
+          absent.clear();
+          clearInitial(initial);
+          continue;
+        }
+        const prePresent = copyPresentFacts(initial.facts);
+        const armSlices = groupChoiceArmSlices(Array.from(action.children));
+        const armOutputs: Map<string, InitialValue>[] = [];
+        for (const slice of armSlices) {
+          if (slice.some(el => !!el.namespaceURI)) {
+            for (const el of slice) inspectUnmodeled(el);
+            armOutputs.push(new Map());
+            continue;
+          }
+          const armInitial: InitialFlow = { facts: copyPresentFacts(prePresent), potential: false };
+          scanActionList(slice, new Map(), cue, depth + 1, armInitial, allowAbsence);
+          armOutputs.push(armInitial.facts);
+        }
+        const unconditionalChoice = !action.hasAttribute('chance') && hasOnlyAttributes(action, ['comment'])
+          && armSlices.length > 0
+          && !armSlices.some(slice => slice.some(el => el.hasAttribute('chance') || el.hasAttribute('weight')));
+        initial.facts = intersectPresentFacts(unconditionalChoice ? armOutputs : [prePresent, ...armOutputs]);
+        initial.potential = false;
+        absent.clear();
+        continue;
+      }
       if (action.tagName === 'do_for_each' || action.tagName === 'do_all' || action.tagName === 'do_while') {
         if (depth >= MAX_VARIABLE_BRANCH_DEPTH || !initial) {
           inspectUnmodeled(action);
@@ -1229,7 +1299,13 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
     return absent;
   }
 
+  function scanActions(container: Element | undefined, absent: Map<string, AbsenceReason>, cue: string | undefined, depth: number, initial?: InitialFlow, allowAbsence = true): Map<string, AbsenceReason> {
+    if (!container) return absent;
+    return scanActionList(Array.from(container.children), absent, cue, depth, initial, allowAbsence);
+  }
+
   for (const cue of Array.from(root.getElementsByTagName('cue'))) {
+    isolatedLibraryFrame = false;
     const actions = Array.from(cue.children).find(child => !child.namespaceURI && child.tagName === 'actions');
     if (!isPlainVariableCue(cue, root)) {
       if (actions) {
@@ -1254,6 +1330,7 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
     const paramNamePattern = /^[A-Za-z_]\w*$/;
     for (const library of Array.from(root.getElementsByTagName('library'))) {
       if (library.namespaceURI) continue;
+      isolatedLibraryFrame = library.getAttribute('purpose') === 'run_actions';
       const libraryFacts = new Map<string, InitialValue>();
       const paramsBlock = Array.from(library.children).find(child => !child.namespaceURI && child.tagName === 'params');
       if (paramsBlock) {
@@ -1267,6 +1344,7 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
         scanActions(actions, new Map(), enclosingNamedCue(actions), 0, { facts: copyPresentFacts(libraryFacts), potential: false }, false);
       }
     }
+    isolatedLibraryFrame = false;
     if (gapCount > MAX_INITIAL_STATE_READ_GAPS) initialStateGaps.push({
       check: MD_INITIAL_STATE_COVERAGE_CHECK, filePath,
       reason: `${gapCount - MAX_INITIAL_STATE_READ_GAPS} additional strict reads exceeded the per-file coverage reporting limit.`,
@@ -3180,19 +3258,42 @@ export function runMdPitfallSelftest(): {
   const signalXml = '<mdscript name="SigFlow"><cues><cue name="Sig" instantiate="true"><conditions><event_game_started/></conditions><actions>'
     + '<set_value name="$Keep" exact="1"/><signal_cue cue="Other"/><debug_text text="$Keep"/>'
     + '<do_for_each name="$item" in="[]"><signal_cue cue="Other"/><debug_text text="$Keep"/><debug_text text="$item"/></do_for_each><debug_text text="$Keep"/>'
+    + '<set_value name="$KeepReset" exact="1"/><reset_cue cue="this"/><debug_text text="$KeepReset"/>'
+    + '<set_value name="$KeepCancel" exact="1"/><cancel_cue cue="this"/><debug_text text="$KeepCancel"/>'
     + '<set_value name="$DropInst" exact="1"/><signal_cue_instantly cue="Other"/><debug_text text="$DropInst"/>'
-    + '<set_value name="$DropReset" exact="1"/><reset_cue cue="this"/><debug_text text="$DropReset"/>'
-    + '<set_value name="$DropCancel" exact="1"/><cancel_cue cue="this"/><debug_text text="$DropCancel"/>'
     + '<set_value name="$DropInc" exact="1"/><include_actions ref="Other"/><debug_text text="$DropInc"/>'
     + '</actions></cue></cues></mdscript>';
   const signalBuilt = buildMdVariableAvailabilityContext([{ path: 'md/sig.xml', content: signalXml }], unit56Schema);
   const signalGaps: ValidationCoverageGap[] = [];
   lintMdPitfalls(signalXml, { filePath: 'md/sig.xml', variableAvailability: signalBuilt.context, initialStateGaps: signalGaps });
-  ok('post-block signal_cue preserves present local flow across actions and loops while inline cue actions clear',
-    signalGaps.length === 4
-    && !signalGaps.some(g => g.reason.includes('$Keep') || g.reason.includes('$item'))
-    && ['$DropInst', '$DropReset', '$DropCancel', '$DropInc'].every(v => signalGaps.some(g => g.reason.includes(v))),
+  ok('post-block signal_cue, reset_cue, and cancel_cue preserve present local flow while cue signal_cue_instantly and include_actions clear',
+    signalGaps.length === 2
+    && !['$Keep', '$item', '$KeepReset', '$KeepCancel'].some(v => signalGaps.some(g => g.reason.includes(v)))
+    && ['$DropInst', '$DropInc'].every(v => signalGaps.some(g => g.reason.includes(v))),
     { signalGaps });
+
+  const libSigXml = '<mdscript name="LibSigFlow"><cues>'
+    + '<library name="RunLib" purpose="run_actions"><actions>'
+    + '<set_value name="$LibVar" exact="1"/><signal_cue_instantly cue="Other"/><debug_text text="$LibVar"/><return value="$LibVar"/>'
+    + '</actions></library>'
+    + '<library name="RunLibWithInc" purpose="run_actions"><actions>'
+    + '<set_value name="$IncDrop" exact="1"/><include_actions ref="Other"/><debug_text text="$IncDrop"/><return value="1"/>'
+    + '</actions></library>'
+    + '<library name="IncLib" purpose="include_actions"><actions>'
+    + '<set_value name="$CallerScopeDrop" exact="1"/><signal_cue_instantly cue="Other"/><debug_text text="$CallerScopeDrop"/>'
+    + '</actions></library>'
+    + '<cue name="SigCaller" instantiate="true"><conditions><event_game_started/></conditions><actions>'
+    + '<run_actions ref="RunLib" result="$LibOut"/><debug_text text="$LibOut"/>'
+    + '<run_actions ref="RunLibWithInc" result="$IncOut"/><debug_text text="$IncOut"/>'
+    + '</actions></cue></cues></mdscript>';
+  const libSigBuilt = buildMdVariableAvailabilityContext([{ path: 'md/libsig.xml', content: libSigXml }], unit56Schema);
+  const libSigGaps: ValidationCoverageGap[] = [];
+  lintMdPitfalls(libSigXml, { filePath: 'md/libsig.xml', variableAvailability: libSigBuilt.context, initialStateGaps: libSigGaps });
+  ok('isolated purpose=run_actions libraries preserve local flow and return guarantee across signal_cue_instantly while include_actions still invalidates both',
+    libSigGaps.length === 3
+    && !libSigGaps.some(g => g.reason.includes('$LibVar') || g.reason.includes('$LibOut'))
+    && ['$IncDrop', '$CallerScopeDrop', '$IncOut'].every(v => libSigGaps.some(g => g.reason.includes(v))),
+    { libSigGaps });
 
   const atGuardXml = '<mdscript name="AtFlow"><cues><cue name="AtCue" instantiate="true"><conditions><event_game_started/></conditions><actions>'
     + '<do_if value="@$areaHoldOrder.exists"><set_value name="$typedOrder" exact="$areaHoldOrder"/></do_if>'
@@ -3261,6 +3362,62 @@ export function runMdPitfallSelftest(): {
     && xsdInitNoSchemaGaps.some(g => g.reason.includes('$pos'))
     && xsdInitNoSchemaGaps.some(g => g.reason.includes('$subFromSource')),
     { xsdInitGaps, xsdInitNoSchemaGaps });
+
+  const unit96Schema = { loaded: true, sourceFiles: [], elementCount: 0, elements: new Map<string, unknown>([
+    ...unit61Schema.elements,
+    ['do_any', { resolved: true, openAttributes: false, attributes: new Map([['comment', { type: 'comment' }]]) }],
+    ['remove_mission', { resolved: true, openAttributes: false, attributes: new Map([['cue', { type: 'cuename' }], ['type', { baseType: 'xs:string', enumValues: ['aborted', 'completed', 'failed'] }]]) }],
+    ['untyped_attr_action', { resolved: true, openAttributes: false, attributes: new Map([['mystery', {}]]) }],
+    ['get_safe_pos', { resolved: true, openAttributes: false, attributes: new Map([['result', { type: 'lvaluename', required: true }], ['zone', { type: 'expression' }]]) }],
+    ['spacereservation', { resolved: true, openAttributes: false, attributes: new Map([['radius', { type: 'expression' }]]) }],
+    ['get_factions_by_tag', { resolved: true, openAttributes: false, attributes: new Map([['tag', { type: 'expression' }], ['result', { type: 'lvaluename', required: true }]]) }],
+    ['clamp_equipment_amount', { resolved: true, openAttributes: false, attributes: new Map([['resultammo', { type: 'lvalueexpression' }], ['resultunits', { type: 'lvalueexpression' }]]) }],
+    ['find_cluster_in_range', { resolved: true, openAttributes: false, attributes: new Map([['name', { type: 'lvaluename' }], ['distances', { type: 'lvalueexpression' }], ['multiple', { type: 'findmultiple' }]]) }],
+  ]) } as unknown as SchemaIndex;
+  const unit96Xml = '<mdscript name="Unit96Probe"><cues>'
+    + '<library name="AnyReturnLib" purpose="run_actions"><params><param name="flag"/></params><actions>'
+    + '<do_any>'
+    + '<do_if value="$flag"><return value="1"/></do_if><do_else><return value="2"/></do_else>'
+    + '<return value="3"/>'
+    + '</do_any>'
+    + '</actions></library>'
+    + '<library name="WeightedAnyLib" purpose="run_actions"><actions>'
+    + '<do_any><return value="1" weight="2"/><return value="2" weight="1"/></do_any>'
+    + '</actions></library>'
+    + '<cue name="FlowAndXsd96" instantiate="true"><conditions><event_game_started/></conditions><actions>'
+    + '<set_value name="$KeepInline" exact="1"/><remove_mission cue="this" type="aborted"/><debug_text text="$KeepInline"/>'
+    + '<set_value name="$DropUntyped" exact="1"/><untyped_attr_action mystery="1"/><debug_text text="$DropUntyped"/>'
+    + '<do_any>'
+    + '<do_if value="true"><set_value name="$Picked" exact="1"/></do_if><do_else><set_value name="$Picked" exact="2"/></do_else>'
+    + '<set_value name="$Picked" exact="3"/>'
+    + '</do_any><debug_text text="$Picked"/>'
+    + '<set_value name="$Seeded" exact="10"/><do_any><set_value name="$WeightedOnly" exact="1" weight="2"/><set_value name="$WeightedOnly" exact="2" weight="1"/></do_any>'
+    + '<debug_text text="$Seeded"/><debug_text text="$WeightedOnly"/>'
+    + '<do_any><do_if value="true"><set_value name="$PartialIf" exact="1"/></do_if><set_value name="$PartialIf" exact="2"/></do_any><debug_text text="$PartialIf"/>'
+    + '<do_any chance="50"><set_value name="$ChanceAny" exact="1"/></do_any><debug_text text="$ChanceAny"/>'
+    + '<set_value name="$RemovedInArm" exact="1"/><do_any><remove_value name="$RemovedInArm"/><set_value name="$TmpArm" exact="1"/></do_any><debug_text text="$RemovedInArm"/>'
+    + '<run_actions ref="AnyReturnLib" result="$DoAnyLibRes"><param name="flag" value="1"/></run_actions><debug_text text="$DoAnyLibRes"/>'
+    + '<run_actions ref="WeightedAnyLib" result="$WeightedLibRes"/><debug_text text="$WeightedLibRes"/>'
+    + '<get_safe_pos result="$SafePos" zone="player.zone"><spacereservation radius="100m"/></get_safe_pos><debug_text text="$SafePos"/>'
+    + '<get_factions_by_tag tag="tag.claimspace" result="$Facs"/><debug_text text="$Facs"/>'
+    + '<clamp_equipment_amount resultammo="$ClampA" resultunits="$ClampU"/><debug_text text="$ClampA"/><debug_text text="$ClampU"/>'
+    + '<find_cluster_in_range name="$SingleCluster" distances="$ClusterDist" multiple="false"/><debug_text text="$ClusterDist"/><debug_text text="$SingleCluster"/>'
+    + '<get_safe_pos result="$ChanceSafePos" zone="player.zone" chance="50"/><debug_text text="$ChanceSafePos"/>'
+    + '</actions></cue></cues></mdscript>';
+  const unit96Built = buildMdVariableAvailabilityContext([{ path: 'md/unit96.xml', content: unit96Xml }], unit96Schema);
+  const unit96Gaps: ValidationCoverageGap[] = [];
+  lintMdPitfalls(unit96Xml, { filePath: 'md/unit96.xml', variableAvailability: unit96Built.context, initialStateGaps: unit96Gaps });
+  const unit96NoSchema = buildMdVariableAvailabilityContext([{ path: 'md/unit96.xml', content: unit96Xml }], null);
+  const unit96NoSchemaGaps: ValidationCoverageGap[] = [];
+  lintMdPitfalls(unit96Xml, { filePath: 'md/unit96.xml', variableAvailability: unit96NoSchema.context, initialStateGaps: unit96NoSchemaGaps });
+  ok('unit 96: do_any flow, inline XSD attribute types, and XSD initializers remain sound across positive and negative controls',
+    unit96Gaps.length === 8
+    && !['$KeepInline', '$Picked', '$Seeded', '$DoAnyLibRes', '$SafePos', '$Facs', '$ClampA', '$ClampU', '$ClusterDist'].some(v => unit96Gaps.some(g => g.reason.includes(v)))
+    && ['$DropUntyped', '$WeightedOnly', '$PartialIf', '$ChanceAny', '$RemovedInArm', '$WeightedLibRes', '$SingleCluster', '$ChanceSafePos'].every(v => unit96Gaps.some(g => g.reason.includes(v)))
+    && unit96Built.coverageGaps.some(g => g.mdInitialState?.causes.some(c => c.code === 'unresolved_schema'))
+    && unit96NoSchemaGaps.some(g => g.reason.includes('$SafePos'))
+    && unit96NoSchemaGaps.some(g => g.reason.includes('$ClampA')),
+    { unit96Gaps, builtGaps: unit96Built.coverageGaps, unit96NoSchemaGaps });
   const triggerRules = (cues: string) => lintMdPitfalls(`<mdscript name="Trigger"><cues>\n${cues}\n</cues></mdscript>`,
     { filePath: 'md/trigger.xml' }).filter(f => f.code === 'md_pitfall.no_event_condition' || f.code === 'md_pitfall.illegal_instantiate');
   const triggerCue = (attributes = '', body = '<check_value value="true"/>') =>
