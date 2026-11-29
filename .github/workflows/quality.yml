@@ -71,6 +71,9 @@ jobs:
       - name: Prove isolated configuration operations and receipt failures
         run: npm run test:configuration-operations
 
+      - name: Prove deploy reload advisory, game-reload orchestration, and runtime log freshness
+        run: npm run test:deploy-reload
+
       - name: Prove literal diff expression provenance
         run: npm run test:diff-expression-values
 

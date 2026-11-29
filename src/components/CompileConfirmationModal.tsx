@@ -22,6 +22,7 @@ import { ModWorkspace } from '../types';
 import DeployValidationSummary from './DeployValidationSummary';
 import DeployFileChanges from './DeployFileChanges';
 import type { DeployReviewData } from '../lib/deployClient';
+import type { DeployGameReloadMode } from '../lib/deployGameReload';
 import { ModalShell } from './ui';
 
 export interface DeployChecklistRow {
@@ -37,6 +38,10 @@ interface CompileConfirmationModalProps {
   onPreview: () => void;
   onConfirm: () => void;
   onFormatChange: () => void;
+  reloadGame?: DeployGameReloadMode;
+  reloadMarker?: string;
+  onReloadGameChange?: (mode: DeployGameReloadMode) => void;
+  onReloadMarkerChange?: (marker: string) => void;
   phase: 'preview' | 'apply' | null;
   reviewedDestination?: string;
   workspace: ModWorkspace;
@@ -48,6 +53,14 @@ interface CompileConfirmationModalProps {
   checklist?: DeployChecklistRow[];
   deployResult?: DeployReviewData | null;
 }
+
+const RELOAD_MODE_OPTIONS: ReadonlyArray<{ key: DeployGameReloadMode; label: string }> = [
+  { key: 'none', label: 'Off' },
+  { key: 'auto', label: 'Auto' },
+  { key: 'md', label: 'MD' },
+  { key: 'ui', label: 'UI' },
+  { key: 'full', label: 'Full' },
+];
 
 const CHECK_COLORS: Record<DeployChecklistRow['status'], string> = {
   pass: 'text-emerald-400',
@@ -65,6 +78,10 @@ export default function CompileConfirmationModal({
   onPreview,
   onConfirm,
   onFormatChange,
+  reloadGame = 'none',
+  reloadMarker = '',
+  onReloadGameChange,
+  onReloadMarkerChange,
   phase,
   reviewedDestination,
   workspace,
@@ -401,6 +418,57 @@ export default function CompileConfirmationModal({
         )}
         {formatError && (
           <div className="text-[11px] text-rose-300" role="alert">{formatError}</div>
+        )}
+      </div>
+
+      {/* #143 Phase 2B: optional post-deploy running-game reload & log verification */}
+      <div className="mx-4 mb-4 p-3 bg-[#0e1219] border border-white/[0.08] rounded-lg space-y-2" data-testid="wizard-reload-game-section">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-slate-300 text-[11px] font-medium">
+            Post-deploy X4 companion reload
+          </span>
+          <span className="text-[10px] font-mono text-slate-500">no keystrokes</span>
+        </div>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="Post-deploy X4 reload mode">
+          {RELOAD_MODE_OPTIONS.map(option => {
+            const active = reloadGame === option.key;
+            return (
+              <button
+                key={option.key}
+                type="button"
+                data-testid={`deploy-reload-${option.key}`}
+                aria-pressed={active}
+                disabled={phase !== null}
+                onClick={() => onReloadGameChange?.(option.key)}
+                className={`px-2.5 py-1 rounded text-[11px] font-mono border transition-colors cursor-pointer disabled:opacity-60 ${
+                  active
+                    ? 'border-sky-500/60 bg-sky-500/15 text-sky-200'
+                    : 'border-white/[0.06] bg-[#090c11] text-slate-300 hover:border-white/20'
+                }`}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[11px] leading-snug text-slate-400">
+          When enabled, issues receipt-bound /refreshmd or /reloadui via the companion outbox and verifies build markers and Lua start checks (cue restructures stay fail-closed).
+        </p>
+        {reloadGame !== 'none' && (
+          <label className="block space-y-1">
+            <span className="text-[10px] font-mono text-slate-400">Optional build marker substring</span>
+            <input
+              type="text"
+              data-testid="deploy-reload-marker-input"
+              aria-label="Optional build marker substring"
+              value={reloadMarker}
+              maxLength={256}
+              disabled={phase !== null}
+              placeholder="e.g. [MYMOD] BUILD=42"
+              onChange={event => onReloadMarkerChange?.(event.target.value)}
+              className="w-full rounded border border-white/[0.1] bg-[#090c11] px-2 py-1 text-xs font-mono text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-sky-500/60 disabled:opacity-60"
+            />
+          </label>
         )}
       </div>
 

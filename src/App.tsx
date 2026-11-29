@@ -1,4 +1,5 @@
 import { prepareDeployReview, type DeployReviewData } from './lib/deployClient';
+import type { DeployGameReloadMode } from './lib/deployGameReload';
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
@@ -919,6 +920,8 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
   // B7: deploy-verify checklist rows surfaced in the Compile wizard itself.
   const [deployChecklist, setDeployChecklist] = useState<DeployChecklistRow[]>([]);
   const [deployResult, setDeployResult] = useState<DeployReviewData | null>(null);
+  const [compileReloadGame, setCompileReloadGame] = useState<DeployGameReloadMode>('none');
+  const [compileReloadMarker, setCompileReloadMarker] = useState<string>('');
   // B1 sync-trust: persistent canvas↔server content divergence gets a visible badge.
   const [syncDiverged, setSyncDiverged] = useState<boolean>(false);
   const [currentWorkspaceId, setCurrentWorkspaceId] = useState<string>(() => selectedWorkspaceId());
@@ -1872,7 +1875,18 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
     }
 
     const requestedAt = compileViewEpochRef.current;
-    const body = review?.prepared.applyBody ?? JSON.stringify({ workspace: workspaceRef.current, dryRun: true });
+    const trimmedMarker = compileReloadMarker.trim();
+    const previewPayload: Record<string, unknown> = {
+      workspace: workspaceRef.current,
+      dryRun: true,
+      ...(compileReloadGame !== 'none'
+        ? {
+            reloadGame: compileReloadGame,
+            ...(trimmedMarker ? { reloadMarker: trimmedMarker } : {}),
+          }
+        : {}),
+    };
+    const body = review?.prepared.applyBody ?? JSON.stringify(previewPayload);
     const stillInScope = () => matchesCompileScope(scope);
     const previewCurrent = () => stillInScope() && requestedAt === compileViewEpochRef.current;
 
@@ -1985,6 +1999,8 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
   const closeCompileWizard = () => {
     invalidateCompileReview();
     setIsCompileModalOpen(false);
+    setCompileReloadGame('none');
+    setCompileReloadMarker('');
     // A cancelled read may finish later. It does not own the reopened wizard.
     // Closing during apply hides the view while the committed outcome still converges.
     if (compilePendingRef.current?.phase === 'preview') {
@@ -3801,6 +3817,10 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
         onPreview={() => void executeCompileModProject('preview')}
         onConfirm={() => void executeCompileModProject('apply')}
         onFormatChange={invalidateCompileReview}
+        reloadGame={compileReloadGame}
+        reloadMarker={compileReloadMarker}
+        onReloadGameChange={mode => { invalidateCompileReview(); setCompileReloadGame(mode); }}
+        onReloadMarkerChange={marker => { invalidateCompileReview(); setCompileReloadMarker(marker); }}
         phase={compilePhase}
         reviewedDestination={activeCompileReview?.prepared.destination}
         workspace={workspace}

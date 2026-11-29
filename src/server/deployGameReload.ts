@@ -497,13 +497,15 @@ export async function executeDeployGameReload(args: {
   let markerCheck = evaluateMarker();
 
   const commandsAllAcked = commands.every(cmd => cmd.status === 'invocation-observed');
+  const luaStartCheckRequired = commands.some(cmd => cmd.command === 'reloadui');
   if (commandsAllAcked && plan.outcome === 'execute') {
     const isSettled = () =>
       runtimeErrors.count > 0
       || startCheck.status === 'invalid-manifest'
+      || startCheck.status === 'partial-boot'
       || (latestBrief.logRead?.state === 'caught-up'
         && (!markerCheck.required || markerCheck.status === 'matched')
-        && (!startCheck.configured || startCheck.status === 'complete' || startCheck.status === 'partial-boot'));
+        && (!luaStartCheckRequired || !startCheck.configured || startCheck.status === 'complete'));
 
     while (!isSettled() && !isAborted() && now() < deadline) {
       await sleep(Math.min(pollIntervalMs, Math.max(10, deadline - now())));

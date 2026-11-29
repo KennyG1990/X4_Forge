@@ -410,3 +410,146 @@ test('wizard and Playtest distinguish actual test-mod deployment outcomes',async
     releaseHeldPreview?.();
   }
 });
+
+test('deploy wizard optional reloadGame selector forwards mode/marker and renders gameReload outcome', async ({ page }) => {
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(15_000);
+  await seedServerWorkspace(workspace);
+  await page.addInitScript(() => {
+    localStorage.removeItem('x4_forge_experience_mode');
+  });
+  await page.route('**/api/schema/config', route => route.fulfill({
+    json: { loaded: true, config: { modWorkspacePath: path.join(evidence, 'ui-only-staging') }, resolved: { mdExists: true }, deployFormat: { format: 'loose' } },
+  }));
+
+  const capturedRequests: Array<Record<string, unknown>> = [];
+  const targetFingerprint = 'a'.repeat(64);
+  const artifactHash = 'd'.repeat(64);
+  const targetRoot = path.join(evidence, 'modeled-game', 'extensions', 'forge_regression_lab');
+
+  await page.route('**/api/agent/deploy-verify', async route => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    capturedRequests.push(body);
+    const base = structuredClone(fixtures.clean) as Record<string, any>;
+    delete base.workspace;
+    const requestedMode = body.reloadGame === 'auto' || body.reloadGame === 'md' || body.reloadGame === 'ui' || body.reloadGame === 'full'
+      ? body.reloadGame
+      : null;
+    const expectedMarker = typeof body.reloadMarker === 'string' ? body.reloadMarker : null;
+
+    const makeReloadPayload = (isPreview: boolean) => requestedMode ? ({
+      requestedMode,
+      status: isPreview ? 'preview' : 'loaded',
+      loaded: !isPreview,
+      runtimeControlEnabled: true,
+      helperAvailable: true,
+      plannedCommands: ['reloadui'],
+      unsupportedCommands: [],
+      needsSavegameLoad: false,
+      needsExtraReloadUiAfterLoad: false,
+      needsFullRestart: false,
+      commands: isPreview ? [] : [{ command: 'reloadui', requestId: '1'.repeat(32), status: 'invocation-observed', boot: 'boot_e2e', detail: 'Ack' }],
+      markerCheck: {
+        required: expectedMarker !== null,
+        status: isPreview ? (expectedMarker ? 'missing' : 'not-configured') : (expectedMarker ? 'matched' : 'not-configured'),
+        expected: expectedMarker,
+        matchedLine: isPreview ? null : expectedMarker,
+        matchedAtByte: isPreview ? null : 128,
+      },
+      startCheck: {
+        configured: true,
+        status: isPreview ? 'window-unavailable' : 'complete',
+        run: isPreview ? null : 'run_e2e',
+        registered: 2,
+        tracked: 2,
+        observed: isPreview ? 0 : 2,
+        missing: isPreview ? null : 0,
+        needsReloadUiAfterLoad: false,
+        advisory: null,
+        files: [
+          { path: 'ui/a.lua', state: isPreview ? 'unconfirmed' : 'observed' },
+          { path: 'ui/b.lua', state: isPreview ? 'unconfirmed' : 'observed' },
+        ],
+      },
+      runtimeErrors: { count: 0, samples: [] },
+      boundTo: {
+        modId: 'forge_regression_lab',
+        contentId: 'forge_regression_lab',
+        sourceHash: String(base.sourceHash || ''),
+        artifactHash,
+        bindingHash: String(base.bindingHash || ''),
+        deployedFingerprint: isPreview ? null : 'f'.repeat(64),
+        deployReceiptId: isPreview ? null : 'ar_e2e_1',
+        deployedAt: isPreview ? null : '2026-11-29T00:00:00.000Z',
+        logFenceByte: isPreview ? null : 64,
+      },
+      detail: isPreview
+        ? 'Dry-run preview: Hot-reload with /reloadui.'
+        : 'Executed /reloadui; build marker matched; start check 2/2 files observed; 0 post-deploy runtime errors.',
+    }) : undefined;
+
+    if (body.dryRun === true) {
+      await route.fulfill({
+        json: {
+          ...base,
+          dryRun: true,
+          stage: 'preview',
+          artifactHash,
+          targetFingerprint,
+          targetRoot,
+          ...(requestedMode ? { gameReload: makeReloadPayload(true) } : {}),
+        },
+      });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        ...base,
+        ok: true,
+        success: true,
+        bytesConfirmed: true,
+        artifactHash,
+        deployRecord: { id: 'qa-e2e-reload-apply', status: 'committed' },
+        ...(requestedMode ? { gameReload: makeReloadPayload(false) } : {}),
+      },
+    });
+  });
+
+  await page.goto('/');
+  await page.waitForFunction(() => Boolean(window.AgentRuntime?.getCurrentWorkspace()));
+  const dismiss = page.getByTestId('health-card-dismiss');
+  if (await dismiss.isVisible()) await dismiss.click();
+  await page.getByTestId('beginner-step-deploy').click();
+  await page.getByTestId('beginner-open-deploy').click();
+  await expect(page.getByTestId('wizard-reload-game-section')).toBeVisible();
+  await expect(page.getByTestId('deploy-reload-none')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('deploy-reload-marker-input')).toHaveCount(0);
+
+  await page.getByTestId('deploy-reload-auto').click();
+  await expect(page.getByTestId('deploy-reload-auto')).toHaveAttribute('aria-pressed', 'true');
+  const markerInput = page.getByTestId('deploy-reload-marker-input');
+  await expect(markerInput).toBeVisible();
+  await markerInput.fill('BUILD_E2E_91');
+
+  await page.getByTestId('wizard-preview-deploy').click();
+  await expect(page.getByTestId('wizard-apply-deploy')).toBeVisible();
+  expect(capturedRequests[0]?.reloadGame).toBe('auto');
+  expect(capturedRequests[0]?.reloadMarker).toBe('BUILD_E2E_91');
+
+  await page.getByTestId('wizard-apply-deploy').click();
+  const reloadPanel = page.getByTestId('deploy-game-reload');
+  await expect(reloadPanel).toBeVisible();
+  await expect(reloadPanel).toHaveAttribute('data-status', 'loaded');
+  await expect(reloadPanel).toHaveAttribute('data-loaded', 'true');
+  await expect(reloadPanel).toContainText('BUILD_E2E_91');
+  await expect(reloadPanel).toContainText('2/2 tracked file(s) started');
+  expect(capturedRequests[1]?.reloadGame).toBe('auto');
+  expect(capturedRequests[1]?.reloadMarker).toBe('BUILD_E2E_91');
+
+  await page.getByTestId('deploy-reload-none').click();
+  await expect(page.getByTestId('deploy-reload-marker-input')).toHaveCount(0);
+  await page.getByTestId('wizard-preview-deploy').click();
+  await expect(page.getByTestId('wizard-apply-deploy')).toBeVisible();
+  expect(capturedRequests[2]?.reloadGame).toBeUndefined();
+  expect(capturedRequests[2]?.reloadMarker).toBeUndefined();
+});

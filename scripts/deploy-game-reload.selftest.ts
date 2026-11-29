@@ -254,9 +254,8 @@ async function run() {
     assert.equal(staleMarkerRes.status, 'marker-missing', JSON.stringify(staleMarkerRes));
     checks += 1;
 
-    // (b) Existing MD cue edit (without forge-lua-boot run triggered since Lua didn't reload)
-    const savedBootManifest = manifestFiles['forge-lua-boot.json'];
-    delete manifestFiles['forge-lua-boot.json'];
+    // (b) Existing MD cue edit on a hybrid mod WITH forge-lua-boot.json still present on disk -> fast pass without /reloadui
+    const mdStartedAt = Date.now();
     stopCompanion = runSyntheticCompanion((cmd, reqId, boot) => {
       assert.equal(cmd, 'refreshmd');
       fs.appendFileSync(logPath, lifecycleLine('reload-invoked', { boot, ts: Math.floor(Date.now() / 1000), requestId: reqId, command: cmd }));
@@ -268,8 +267,28 @@ async function run() {
     );
     stopCompanion();
     assert.equal(mdRes.loaded, true, mdRes.detail);
+    assert.equal(mdRes.status, 'loaded');
+    assert.equal(mdRes.startCheck.configured, true);
     assert.deepEqual(mdRes.commands.map(c => c.command), ['refreshmd']);
-    manifestFiles['forge-lua-boot.json'] = savedBootManifest;
+    assert.match(mdRes.detail, /skipped \(no \/reloadui\)/i);
+    assert.ok(Date.now() - mdStartedAt < 1500, `Expected MD-only reload to settle quickly without waiting for Lua boot; elapsed=${Date.now() - mdStartedAt}ms`);
+    checks += 1;
+
+    // Negative: invalid forge-lua-boot.json still fails closed even on MD-only /refreshmd
+    const validBootManifest = manifestFiles['forge-lua-boot.json'];
+    manifestFiles['forge-lua-boot.json'] = '{ invalid-json';
+    stopCompanion = runSyntheticCompanion((cmd, reqId, boot) => {
+      fs.appendFileSync(logPath, lifecycleLine('reload-invoked', { boot, ts: Math.floor(Date.now() / 1000), requestId: reqId, command: cmd }));
+      fs.appendFileSync(logPath, 'MD_INVALID_MANIFEST_MARKER\n');
+    });
+    const invalidBootMdRes = await simulateDeploy(
+      makeAdvisory({ action: 'refreshmd', commands: ['/refreshmd'], changedCounts: { ...baseCounts, md: 1 } }),
+      { mode: 'auto', marker: 'MD_INVALID_MANIFEST_MARKER' },
+    );
+    stopCompanion();
+    assert.equal(invalidBootMdRes.loaded, false);
+    assert.equal(invalidBootMdRes.status, 'start-check-failed');
+    manifestFiles['forge-lua-boot.json'] = validBootManifest;
     checks += 1;
 
     // (c) Partial Lua boot after savegame load (only 1/2 started) -> loaded: false, partial-boot; then extra /reloadui -> 2/2 -> loaded: true

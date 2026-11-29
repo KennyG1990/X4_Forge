@@ -599,7 +599,8 @@ export function deriveDeployGameReloadOutcome(input: {
     };
   }
 
-  if (startCheck.configured && startCheck.status !== 'complete') {
+  const luaStartCheckRequired = commands.some(cmd => cmd.command === 'reloadui');
+  if (luaStartCheckRequired && startCheck.configured && startCheck.status !== 'complete') {
     return {
       status: 'start-check-incomplete',
       loaded: false,
@@ -628,7 +629,11 @@ export function deriveDeployGameReloadOutcome(input: {
     parts.push(markerCheck.required ? 'build marker matched' : 'structured deploy marker matched');
   }
   if (startCheck.configured) {
-    parts.push(`start check ${startCheck.observed}/${startCheck.tracked} files observed`);
+    if (luaStartCheckRequired || startCheck.status === 'complete') {
+      parts.push(`start check ${startCheck.observed}/${startCheck.tracked} files observed`);
+    } else {
+      parts.push('Lua start check skipped (no /reloadui)');
+    }
   }
   parts.push('0 post-deploy runtime errors');
 

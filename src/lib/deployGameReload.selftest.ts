@@ -203,6 +203,68 @@ check('normalizeStartCheck and deriveDeployGameReloadOutcome enforce honest gate
   });
   assert.equal(runtimeErrVerdict.loaded, false);
   assert.equal(runtimeErrVerdict.status, 'runtime-error');
+
+  const mdPlan = {
+    outcome: 'execute' as const,
+    commands: ['refreshmd' as const],
+    unsupportedCommands: [],
+    needsSavegameLoad: false,
+    needsExtraReloadUiAfterLoad: false,
+    needsFullRestart: false,
+    reason: 'Reload MD',
+  };
+  const okMdCmds = [{
+    command: 'refreshmd' as const,
+    requestId: 'c'.repeat(32),
+    status: 'invocation-observed' as const,
+    detail: 'Acked',
+  }];
+  const windowUnavailableStart = normalizeStartCheck({
+    status: 'window-unavailable',
+    run: null,
+    registered: 2,
+    tracked: 2,
+    observed: 0,
+    missing: null,
+    needsReloadUiAfterLoad: false,
+    advisory: null,
+    files: [{ path: 'ui/a.lua', state: 'unconfirmed' }, { path: 'ui/new.lua', state: 'unconfirmed' }],
+  });
+
+  const mdWithBootManifest = deriveDeployGameReloadOutcome({
+    plan: mdPlan,
+    commands: okMdCmds,
+    markerCheck: matchedMarker,
+    startCheck: windowUnavailableStart,
+    runtimeErrors: { count: 0, samples: [] },
+  });
+  assert.equal(mdWithBootManifest.loaded, true);
+  assert.equal(mdWithBootManifest.status, 'loaded');
+  assert.match(mdWithBootManifest.detail, /skipped \(no \/reloadui\)/i);
+
+  const uiIncompleteStart = deriveDeployGameReloadOutcome({
+    plan: executePlan,
+    commands: okCmds,
+    markerCheck: matchedMarker,
+    startCheck: windowUnavailableStart,
+    runtimeErrors: { count: 0, samples: [] },
+  });
+  assert.equal(uiIncompleteStart.loaded, false);
+  assert.equal(uiIncompleteStart.status, 'start-check-incomplete');
+
+  const invalidManifestStart = normalizeStartCheck({
+    status: 'invalid-manifest',
+    detail: 'Bad forge-lua-boot.json syntax.',
+  });
+  const mdInvalidManifest = deriveDeployGameReloadOutcome({
+    plan: mdPlan,
+    commands: okMdCmds,
+    markerCheck: matchedMarker,
+    startCheck: invalidManifestStart,
+    runtimeErrors: { count: 0, samples: [] },
+  });
+  assert.equal(mdInvalidManifest.loaded, false);
+  assert.equal(mdInvalidManifest.status, 'start-check-failed');
 });
 
 console.log(JSON.stringify({ pass: true, checks }));
