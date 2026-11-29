@@ -36,8 +36,10 @@ import {
   SlidersHorizontal,
   LayoutGrid,
   ListTree,
+  BookmarkPlus,
 } from 'lucide-react';
 import CanvasNodeCard from './canvas/CanvasNodeCard';
+import SavePatternModal from './SavePatternModal';
 import { mapTelemetryToNodes, type LiveNodeBadge } from '../lib/liveCanvasTelemetry';
 import { MDNode, MDLink, ModWorkspace, Port, NODE_TEMPLATES, validateModWorkspace, generateMDXML, type PackageDiagnostic } from '../types';
 import { canvasCueOwners } from '../lib/mdFileIdentity';
@@ -315,6 +317,13 @@ function Canvas({
 
   // Diagnostic panel toggle State
   const [diagnosticPanelOpen, setDiagnosticPanelOpen] = useState<boolean>(false);
+  const [savePatternOpen, setSavePatternOpen] = useState<boolean>(false);
+  const effectivePatternNodeIds = useMemo(
+    () => (selectedNodeIds && selectedNodeIds.length > 0)
+      ? selectedNodeIds
+      : (selectedNode ? [selectedNode.id] : []),
+    [selectedNodeIds, selectedNode],
+  );
 
   // Drag connection background-click support (Unreal smart auto-completion)
   const [pendingLinkTarget, setPendingLinkTarget] = useState<{ nodeId: string; portId: string; type: string } | null>(null);
@@ -1882,6 +1891,20 @@ function Canvas({
               </button>
             </div>
 
+            <button
+              type="button"
+              data-testid="canvas-save-pattern-btn"
+              disabled={effectivePatternNodeIds.length === 0}
+              onClick={() => setSavePatternOpen(true)}
+              title={effectivePatternNodeIds.length > 0
+                ? `Save ${effectivePatternNodeIds.length} selected node(s) to shared SQLite WAL pattern library`
+                : 'Select one or more canvas nodes to save a reusable pattern'}
+              className="h-7 px-2.5 rounded-md border border-[#262c36] bg-[#0a0c10] hover:border-[#3b82f6]/50 hover:text-[#93c5fd] text-[#cbd5e1] text-[11px] font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5 text-[#93c5fd]" />
+              <span>Save Pattern</span>
+            </button>
+
             {/* Validation & Layout Tools Cluster */}
             <button
               onClick={() => setDiagnosticPanelOpen(prev => !prev)}
@@ -1997,6 +2020,17 @@ function Canvas({
             className="p-1.5 rounded hover:bg-[#171b23] text-[#a0aab8] hover:text-[#eef2f7] transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
           >
             <AlignVerticalDistributeCenter className="w-3.5 h-3.5" />
+          </button>
+          <span className="h-4 w-px bg-[#262c36] mx-0.5" />
+          <button
+            type="button"
+            data-testid="canvas-save-selection-pattern-btn"
+            onClick={() => setSavePatternOpen(true)}
+            title="Save selected nodes as reusable pattern"
+            className="px-2 py-1 rounded hover:bg-[#171b23] text-[#93c5fd] hover:text-[#eef2f7] text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            <BookmarkPlus className="w-3.5 h-3.5" />
+            <span>Save Pattern</span>
           </button>
         </div>
       )}
@@ -2818,6 +2852,13 @@ function Canvas({
           </span>
         </div>
       )}
+
+      <SavePatternModal
+        isOpen={savePatternOpen}
+        onClose={() => setSavePatternOpen(false)}
+        workspace={workspace}
+        selectedNodeIds={effectivePatternNodeIds}
+      />
 
     </div>
   );

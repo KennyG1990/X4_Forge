@@ -791,6 +791,7 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
 
   const [visibleCueIds, setVisibleCueIds] = useState<string[] | null>(null);
   const [focusNodeRequest, setFocusNodeRequest] = useState<{ nodeId: string; timestamp: number } | null>(null);
+  const [pendingPatternFocus, setPendingPatternFocus] = useState<{ patternId?: string; nonce: number } | null>(null);
 
   const [modWorkspacePath, setModWorkspacePath] = useState<string>('');
   const [filesystemPath, setFilesystemPath] = useState<string>('');
@@ -1299,6 +1300,16 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
       window.removeEventListener('open-ai-chat', handleOpenChatEvent);
     };
   }, [aiEnabled, workspace, handleSendChatMode, openSidebarTab]);
+
+  useEffect(() => {
+    const handleOpenPatternLibrary = (e: Event) => {
+      const detail = (e as CustomEvent<{ patternId?: string }>).detail;
+      setWorkspaceView('wiki');
+      setPendingPatternFocus({ patternId: detail?.patternId, nonce: Date.now() });
+    };
+    window.addEventListener('open-pattern-library', handleOpenPatternLibrary);
+    return () => window.removeEventListener('open-pattern-library', handleOpenPatternLibrary);
+  }, [setWorkspaceView]);
 
   // Diagnostics click-to-navigate: Mod Doctor findings dispatch 'navigate-to-source'
   // with the diagnostic's sourceRef; jump to the owning editor surface (and, for MD
@@ -3519,6 +3530,7 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
               setWorkspace={setWorkspace}
               workspace={workspace}
               onOpenBlueprint={() => setWorkspaceView('blueprint')}
+              focusPatternRequest={pendingPatternFocus}
             />
           ) : workspaceView === 'contracts' ? (
             <ContractEditor

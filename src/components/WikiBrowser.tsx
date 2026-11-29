@@ -8,25 +8,46 @@
  * under one Concept A workspace view with readable Markdown and syntax-highlighted code blocks.
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   CheckCircle2,
   Compass,
+  Copy,
   ExternalLink,
   FileCode,
+  GitBranch,
+  History,
   Layers,
   Pin,
+  Plus,
   Puzzle,
+  RefreshCw,
+  RotateCcw,
   Search,
+  ShieldCheck,
   Sparkles,
+  Upload,
   Wand2,
 } from 'lucide-react';
 import { generateMDXML, type MDNode, type ModWorkspace } from '../types';
 import { WIKI_TOPICS, type WikiCategory, type WikiTopic } from '../lib/forgeKnowledge';
-import { MOD_PATTERNS, buildPatternWorkspace, stampPatternIntoWorkspace } from '../lib/modPatterns';
+import { MOD_PATTERNS, stampPatternIntoWorkspace } from '../lib/modPatterns';
 import { LUA_SNIPPETS, fillLuaSnippet, type LuaSnippetCategory } from '../lib/luaSnippets';
 import { MOD_RECIPES, buildRecipeWorkspace } from '../lib/modRecipes';
+import {
+  PATTERN_DOMAINS,
+  buildBuiltinSeedPatterns,
+  checkPatternPortability,
+  patternStatusRank,
+  type PatternDomain,
+  type PatternMetric,
+  type PatternReceipt,
+  type PatternRecord,
+  type PatternRevision,
+  type PatternStatus,
+} from '../lib/patternLibrary';
 import { EmptyState, PanelHeader, StatusPill } from './ui';
 import DocsCodeBlock from './docs/DocsCodeBlock';
 import DocsMarkdown from './docs/DocsMarkdown';
@@ -35,12 +56,68 @@ export { WIKI_TOPICS, type WikiTopic };
 
 type LibrarySection = 'guides' | 'patterns' | 'lua' | 'recipes';
 
+const PATTERN_DOMAIN_FILTERS: ReadonlyArray<{ id: 'all' | PatternDomain; label: string }> = [
+  { id: 'all', label: 'All' },
+  { id: 'md', label: 'MD' },
+  { id: 'aiscript', label: 'AI Scripts' },
+  { id: 'lua', label: 'Lua' },
+  { id: 'xmlpatch', label: 'XML Patch' },
+  { id: 'wares', label: 'Wares' },
+  { id: 'jobs', label: 'Jobs' },
+];
+
+const BUILTIN_MD_PATTERN_IDS = new Set(MOD_PATTERNS.map(p => p.id));
+
+function patternStatusTone(status: PatternStatus): 'success' | 'info' | 'warning' | 'neutral' {
+  switch (status) {
+    case 'canonical':
+      return 'success';
+    case 'proven_in_game':
+    case 'verified_static':
+      return 'info';
+    case 'superseded':
+      return 'warning';
+    case 'draft':
+    default:
+      return 'neutral';
+  }
+}
+
+function patternStatusLabel(status: PatternStatus): string {
+  switch (status) {
+    case 'canonical':
+      return 'Canonical';
+    case 'proven_in_game':
+      return 'Proven In-Game';
+    case 'verified_static':
+      return 'Verified Static';
+    case 'superseded':
+      return 'Superseded';
+    case 'draft':
+    default:
+      return 'Draft';
+  }
+}
+
+function slugifyCandidateId(raw: string): string {
+  const collapsed = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]+/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 128)
+    .replace(/^[._-]+|[._-]+$/g, '');
+  return collapsed || 'custom_pattern';
+}
+
 interface WikiBrowserProps {
   selectedNode: MDNode | null;
   setSelectedNode: React.Dispatch<React.SetStateAction<MDNode | null>>;
   setWorkspace: React.Dispatch<React.SetStateAction<ModWorkspace>>;
   workspace?: ModWorkspace;
   onOpenBlueprint?: () => void;
+  focusPatternRequest?: { patternId?: string; nonce: number } | null;
 }
 
 const GUIDE_CATEGORIES: ReadonlyArray<{ id: 'all' | WikiCategory; label: string }> = [
@@ -80,14 +157,103 @@ export default function WikiBrowser({
   setSelectedNode,
   setWorkspace,
   onOpenBlueprint,
+  focusPatternRequest,
 }: WikiBrowserProps) {
   const [section, setSection] = useState<LibrarySection>('guides');
   const [guideCategory, setGuideCategory] = useState<'all' | WikiCategory>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTopicId, setSelectedTopicId] = useState<string>(WIKI_TOPICS[0]?.id || '');
 
-  const [selectedPatternId, setSelectedPatternId] = useState<string>(MOD_PATTERNS[0]?.id || '');
+  const [livePatterns, setLivePatterns] = useState<PatternRecord[]>(() => buildBuiltinSeedPatterns());
+  const [patternDomainFilter, setPatternDomainFilter] = useState<'all' | PatternDomain>('all');
+  const [showSuperseded, setShowSuperseded] = useState(false);
+  const [selectedPatternId, setSelectedPatternId] = useState<string>(MOD_PATTERNS[0]?.id || 'kill_capture_group');
   const [stampedNotice, setStampedNotice] = useState<string | null>(null);
+  const [patternNotice, setPatternNotice] = useState<string | null>(null);
+  const [patternError, setPatternError] = useState<string | null>(null);
+  const [patternRefreshNonce, setPatternRefreshNonce] = useState(0);
+  const [selectedPatternDetail, setSelectedPatternDetail] = useState<{
+    patternId: string;
+    revisions: PatternRevision[];
+    receipts: PatternReceipt[];
+    metrics: PatternMetric[];
+  } | null>(null);
+  const [revertBusy, setRevertBusy] = useState(false);
+
+  // UI-P8C: Record candidate drawer state
+  const [recordOpen, setRecordOpen] = useState(false);
+  const [candDomain, setCandDomain] = useState<PatternDomain>('md');
+  const [candTitle, setCandTitle] = useState('');
+  const [candId, setCandId] = useState('');
+  const [candIdEdited, setCandIdEdited] = useState(false);
+  const [candIntent, setCandIntent] = useState('');
+  const [candSnippet, setCandSnippet] = useState('');
+  const [candAntiPattern, setCandAntiPattern] = useState('');
+  const [candRationale, setCandRationale] = useState('');
+  const [candBusy, setCandBusy] = useState(false);
+  const [candError, setCandError] = useState<string | null>(null);
+
+  // UI-P8C: Team Sync JSON drawer state (zero browser disk/download writes)
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncJsonText, setSyncJsonText] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncStatusMsg, setSyncStatusMsg] = useState<string | null>(null);
+  const [syncErrorMsg, setSyncErrorMsg] = useState<string | null>(null);
+
+  const refreshPatternList = useCallback(async () => {
+    try {
+      const response = await fetch('/api/agent/patterns?includeSuperseded=true');
+      if (!response.ok) return;
+      const data = await response.json() as { ok?: boolean; patterns?: PatternRecord[] };
+      if (data.ok && Array.isArray(data.patterns) && data.patterns.length > 0) {
+        setLivePatterns(data.patterns);
+        setPatternRefreshNonce(n => n + 1);
+      }
+    } catch {
+      // Keep optimistic/builtin seed patterns visible when sidecar is offline
+    }
+  }, []);
+
+  const livePatternsRef = useRef<PatternRecord[]>(livePatterns);
+  livePatternsRef.current = livePatterns;
+
+  useEffect(() => {
+    void refreshPatternList();
+    const handleUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string }>).detail;
+      if (detail?.id) {
+        setSelectedPatternId(detail.id);
+      }
+      void refreshPatternList();
+    };
+    const handleOpenPatterns = (event: Event) => {
+      const detail = (event as CustomEvent<{ patternId?: string }>).detail;
+      setSection('patterns');
+      if (detail?.patternId) {
+        const target = livePatternsRef.current.find(p => p.id === detail.patternId);
+        if (target?.status === 'superseded') setShowSuperseded(true);
+        setSelectedPatternId(detail.patternId);
+      }
+      void refreshPatternList();
+    };
+    window.addEventListener('forge-patterns-updated', handleUpdated);
+    window.addEventListener('open-pattern-library', handleOpenPatterns);
+    return () => {
+      window.removeEventListener('forge-patterns-updated', handleUpdated);
+      window.removeEventListener('open-pattern-library', handleOpenPatterns);
+    };
+  }, [refreshPatternList]);
+
+  useEffect(() => {
+    if (!focusPatternRequest) return;
+    setSection('patterns');
+    if (focusPatternRequest.patternId) {
+      const target = livePatternsRef.current.find(p => p.id === focusPatternRequest.patternId);
+      if (target?.status === 'superseded') setShowSuperseded(true);
+      setSelectedPatternId(focusPatternRequest.patternId);
+    }
+    void refreshPatternList();
+  }, [focusPatternRequest, refreshPatternList]);
 
   const [luaCategory, setLuaCategory] = useState<'all' | LuaSnippetCategory>('all');
   const [selectedSnippetId, setSelectedSnippetId] = useState<string>(LUA_SNIPPETS[0]?.id || '');
@@ -120,25 +286,71 @@ export default function WikiBrowser({
 
   const filteredPatterns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return MOD_PATTERNS;
-    return MOD_PATTERNS.filter(pattern =>
-      pattern.title.toLowerCase().includes(q)
-      || pattern.blurb.toLowerCase().includes(q)
-      || pattern.provenance.provenMod.toLowerCase().includes(q)
-      || pattern.provenance.file.toLowerCase().includes(q)
-      || pattern.provenance.note.toLowerCase().includes(q),
-    );
-  }, [searchQuery]);
+    const list = livePatterns.filter(pattern => {
+      if (!showSuperseded && pattern.status === 'superseded') return false;
+      if (patternDomainFilter !== 'all' && pattern.domain !== patternDomainFilter) return false;
+      if (!q) return true;
+      const provValues = Object.values(pattern.provenance || {}).map(v => String(v ?? '')).join(' ').toLowerCase();
+      return (
+        pattern.id.toLowerCase().includes(q)
+        || pattern.title.toLowerCase().includes(q)
+        || pattern.intentSignature.toLowerCase().includes(q)
+        || pattern.rationale.toLowerCase().includes(q)
+        || pattern.snippetBody.toLowerCase().includes(q)
+        || pattern.antiPatternBody.toLowerCase().includes(q)
+        || provValues.includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      const rankDiff = patternStatusRank(a.status) - patternStatusRank(b.status);
+      if (rankDiff !== 0) return rankDiff;
+      if (a.domain === 'md' && b.domain !== 'md') return -1;
+      if (a.domain !== 'md' && b.domain === 'md') return 1;
+      return a.id.localeCompare(b.id);
+    });
+  }, [livePatterns, showSuperseded, patternDomainFilter, searchQuery]);
 
   const activePattern = useMemo(
     () => filteredPatterns.find(pattern => pattern.id === selectedPatternId) || filteredPatterns[0] || null,
     [filteredPatterns, selectedPatternId],
   );
 
-  const patternXml = useMemo(() => {
-    if (!activePattern) return '';
-    return generateMDXML(buildPatternWorkspace(activePattern.id));
-  }, [activePattern]);
+  const activePatternId = activePattern?.id || '';
+
+  useEffect(() => {
+    if (section !== 'patterns' || !activePatternId) return;
+    let cancelled = false;
+    void fetch(`/api/agent/patterns?id=${encodeURIComponent(activePatternId)}`)
+      .then(async res => {
+        if (!res.ok) return null;
+        return res.json() as Promise<{
+          ok?: boolean;
+          revisions?: PatternRevision[];
+          receipts?: PatternReceipt[];
+          metrics?: PatternMetric[];
+        }>;
+      })
+      .then(data => {
+        if (cancelled || !data?.ok) return;
+        setSelectedPatternDetail({
+          patternId: activePatternId,
+          revisions: Array.isArray(data.revisions) ? data.revisions : [],
+          receipts: Array.isArray(data.receipts) ? data.receipts : [],
+          metrics: Array.isArray(data.metrics) ? data.metrics : [],
+        });
+      })
+      .catch(() => {
+        // Ignore offline detail fetch errors cleanly
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [section, activePatternId, patternRefreshNonce]);
+
+  const candidatePortability = useMemo(
+    () => checkPatternPortability(candSnippet),
+    [candSnippet],
+  );
 
   const filteredSnippets = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -223,8 +435,176 @@ export default function WikiBrowser({
 
   const handleStampPattern = () => {
     if (!activePattern) return;
-    setWorkspace(prev => stampPatternIntoWorkspace(prev, activePattern.id));
-    setStampedNotice(`Stamped "${activePattern.title}" into workspace.`);
+    if (BUILTIN_MD_PATTERN_IDS.has(activePattern.id)) {
+      setWorkspace(prev => stampPatternIntoWorkspace(prev, activePattern.id));
+      setStampedNotice(`Stamped "${activePattern.title}" into workspace.`);
+      return;
+    }
+    if (activePattern.domain === 'lua' && activePattern.snippetBody.trim()) {
+      const code = activePattern.snippetBody.trim();
+      setWorkspace(prev => {
+        const existing = (prev.customLua || '').trimEnd();
+        const separator = existing ? '\n\n' : '';
+        return { ...prev, customLua: `${existing}${separator}${code}\n` };
+      });
+      setStampedNotice(`Appended "${activePattern.title}" to customLua.`);
+    }
+  };
+
+  const handleRevertPromotion = async () => {
+    if (!activePattern || revertBusy) return;
+    setRevertBusy(true);
+    setPatternError(null);
+    setPatternNotice(null);
+    try {
+      const response = await fetch('/api/agent/patterns/revert', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          patternId: activePattern.id,
+          reason: 'Studio WikiBrowser revert promotion',
+        }),
+      });
+      const data = await response.json() as {
+        ok?: boolean;
+        error?: string;
+        pattern?: PatternRecord;
+        restoredIncumbentIds?: string[];
+      };
+      if (!response.ok || !data.pattern) {
+        throw new Error(data.error || `Revert failed (${response.status}).`);
+      }
+      const restored = (data.restoredIncumbentIds || []).length > 0
+        ? ` · Restored incumbents: ${data.restoredIncumbentIds!.join(', ')}`
+        : '';
+      setPatternNotice(`Reverted "${data.pattern.id}" to ${data.pattern.status}${restored}.`);
+      await refreshPatternList();
+      window.dispatchEvent(new CustomEvent('forge-patterns-updated', { detail: { id: data.pattern.id } }));
+    } catch (err) {
+      setPatternError(err instanceof Error ? err.message : 'Revert promotion failed.');
+    } finally {
+      setRevertBusy(false);
+    }
+  };
+
+  const handleRecordCandidateSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (candBusy) return;
+    setCandError(null);
+    setPatternNotice(null);
+    const id = candId.trim() || slugifyCandidateId(candTitle);
+    const title = candTitle.trim();
+    const intentSignature = candIntent.trim() || `${candDomain}.custom.${id}`;
+    const snippetBody = candSnippet;
+    if (!/^[A-Za-z0-9_.-]{1,128}$/.test(id)) {
+      setCandError('Pattern ID must match [A-Za-z0-9_.-] (1..128 characters).');
+      return;
+    }
+    if (!title) {
+      setCandError('Title is required.');
+      return;
+    }
+    if (!snippetBody.trim()) {
+      setCandError('Snippet body is required.');
+      return;
+    }
+    setCandBusy(true);
+    try {
+      const response = await fetch('/api/agent/patterns/record', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id,
+          domain: candDomain,
+          title,
+          intentSignature,
+          snippetBody,
+          antiPatternBody: candAntiPattern.trim(),
+          rationale: candRationale.trim(),
+          staticClean: candidatePortability.portable,
+          provenance: { source: 'studio-wikibrowser' },
+        }),
+      });
+      const data = await response.json() as {
+        ok?: boolean;
+        error?: string;
+        pattern?: PatternRecord;
+      };
+      if (!response.ok || !data.pattern) {
+        throw new Error(data.error || `Record failed (${response.status}).`);
+      }
+      setRecordOpen(false);
+      setPatternDomainFilter('all');
+      setSelectedPatternId(data.pattern.id);
+      setCandTitle('');
+      setCandId('');
+      setCandIdEdited(false);
+      setCandIntent('');
+      setCandSnippet('');
+      setCandAntiPattern('');
+      setCandRationale('');
+      setPatternNotice(`Recorded "${data.pattern.id}" (${data.pattern.status} · v${data.pattern.version}).`);
+      await refreshPatternList();
+      window.dispatchEvent(new CustomEvent('forge-patterns-updated', { detail: { id: data.pattern.id } }));
+    } catch (err) {
+      setCandError(err instanceof Error ? err.message : 'Could not record pattern candidate.');
+    } finally {
+      setCandBusy(false);
+    }
+  };
+
+  const handleExportSnapshot = async () => {
+    setSyncBusy(true);
+    setSyncErrorMsg(null);
+    setSyncStatusMsg(null);
+    try {
+      const response = await fetch('/api/agent/patterns/export');
+      const data = await response.json() as { error?: string; patterns?: unknown[]; schemaVersion?: string };
+      if (!response.ok) {
+        throw new Error(data.error || `Export failed (${response.status}).`);
+      }
+      setSyncJsonText(JSON.stringify(data, null, 2));
+      setSyncStatusMsg(`Exported ${Array.isArray(data.patterns) ? data.patterns.length : 0} patterns (${data.schemaVersion || 'v1'}).`);
+    } catch (err) {
+      setSyncErrorMsg(err instanceof Error ? err.message : 'Could not export pattern snapshot.');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleImportSnapshot = async () => {
+    setSyncBusy(true);
+    setSyncErrorMsg(null);
+    setSyncStatusMsg(null);
+    try {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(syncJsonText);
+      } catch {
+        throw new Error('Snapshot text is not valid JSON.');
+      }
+      const response = await fetch('/api/agent/patterns/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(parsed),
+      });
+      const data = await response.json() as {
+        ok?: boolean;
+        error?: string;
+        mergedPatterns?: number;
+        skippedPatterns?: number;
+      };
+      if (!response.ok || !data.ok) {
+        throw new Error(data.error || `Sync failed (${response.status}).`);
+      }
+      setSyncStatusMsg(`Synced snapshot: ${data.mergedPatterns ?? 0} merged, ${data.skippedPatterns ?? 0} unchanged/skipped.`);
+      await refreshPatternList();
+      window.dispatchEvent(new CustomEvent('forge-patterns-updated'));
+    } catch (err) {
+      setSyncErrorMsg(err instanceof Error ? err.message : 'Snapshot sync failed.');
+    } finally {
+      setSyncBusy(false);
+    }
   };
 
   const handleAppendLua = () => {
@@ -455,9 +835,36 @@ export default function WikiBrowser({
 
       {section === 'patterns' && (
         <div className="flex-1 min-h-0 flex flex-col md:flex-row">
-          <aside className="w-full md:w-80 shrink-0 border-b md:border-b-0 md:border-r border-[#262c36] bg-[#0a0c10] flex flex-col min-h-0 max-h-64 md:max-h-none">
-            <div className="px-3 py-2 text-[11px] font-medium text-[#687385] border-b border-[#262c36]/60 shrink-0">
-              Proven MD patterns ({filteredPatterns.length})
+          <aside className="w-full md:w-80 shrink-0 border-b md:border-b-0 md:border-r border-[#262c36] bg-[#0a0c10] flex flex-col min-h-0 max-h-72 md:max-h-none">
+            <div className="p-2 border-b border-[#262c36] flex flex-wrap gap-1 shrink-0">
+              {PATTERN_DOMAIN_FILTERS.map(dom => (
+                <button
+                  key={dom.id}
+                  type="button"
+                  data-testid={`patterns-domain-${dom.id}`}
+                  onClick={() => setPatternDomainFilter(dom.id)}
+                  className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                    patternDomainFilter === dom.id
+                      ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd]'
+                      : 'border-[#262c36] bg-[#11141a] text-[#a0aab8] hover:text-[#eef2f7]'
+                  }`}
+                >
+                  {dom.label}
+                </button>
+              ))}
+            </div>
+            <div className="px-3 py-1.5 text-[11px] font-medium text-[#687385] border-b border-[#262c36]/60 shrink-0 flex items-center justify-between gap-2">
+              <span>Shared WAL patterns ({filteredPatterns.length})</span>
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[#a0aab8] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  data-testid="patterns-toggle-superseded"
+                  checked={showSuperseded}
+                  onChange={e => setShowSuperseded(e.target.checked)}
+                  className="accent-[#3b82f6]"
+                />
+                <span>Superseded</span>
+              </label>
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
               {filteredPatterns.length === 0 ? (
@@ -467,6 +874,9 @@ export default function WikiBrowser({
               ) : (
                 filteredPatterns.map(pattern => {
                   const isActive = activePattern?.id === pattern.id;
+                  const provenMod = typeof pattern.provenance?.provenMod === 'string'
+                    ? pattern.provenance.provenMod
+                    : pattern.intentSignature;
                   return (
                     <button
                       key={pattern.id}
@@ -475,6 +885,8 @@ export default function WikiBrowser({
                       onClick={() => {
                         setSelectedPatternId(pattern.id);
                         setStampedNotice(null);
+                        setPatternNotice(null);
+                        setPatternError(null);
                       }}
                       className={`w-full text-left rounded-lg border p-2.5 transition-colors cursor-pointer ${
                         isActive
@@ -482,9 +894,15 @@ export default function WikiBrowser({
                           : 'border-[#262c36] bg-[#11141a] text-[#cbd5e1] hover:border-[#3b82f6]/35'
                       }`}
                     >
+                      <div className="flex items-center justify-between gap-1.5 mb-1">
+                        <span className="text-[11px] font-mono uppercase text-[#93c5fd]">{pattern.domain} · v{pattern.version}</span>
+                        <StatusPill tone={patternStatusTone(pattern.status)}>{patternStatusLabel(pattern.status)}</StatusPill>
+                      </div>
                       <div className="text-xs font-semibold text-[#eef2f7]">{pattern.title}</div>
-                      <p className="mt-1 text-[11px] text-[#a0aab8] line-clamp-2 leading-relaxed">{pattern.blurb}</p>
-                      <div className="mt-1.5 text-[11px] font-mono text-[#93c5fd] truncate">{pattern.provenance.provenMod}</div>
+                      {pattern.rationale && (
+                        <p className="mt-1 text-[11px] text-[#a0aab8] line-clamp-2 leading-relaxed">{pattern.rationale}</p>
+                      )}
+                      <div className="mt-1.5 text-[11px] font-mono text-[#93c5fd] truncate">{provenMod}</div>
                     </button>
                   );
                 })
@@ -492,11 +910,290 @@ export default function WikiBrowser({
             </div>
           </aside>
 
-          <main className="flex-1 min-w-0 min-h-0 overflow-y-auto p-5 bg-[#0c0e12]">
+          <main className="flex-1 min-w-0 min-h-0 overflow-y-auto p-5 bg-[#0c0e12] space-y-4">
+            <div className="max-w-3xl mx-auto flex flex-wrap items-center justify-between gap-2">
+              <div className="text-[11px] text-[#a0aab8]">
+                SQLite WAL Shared Pattern Library · Evidence-gated 3-tier promotion & reversible rollback
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="patterns-refresh-btn"
+                  onClick={() => void refreshPatternList()}
+                  className="h-8 px-2.5 rounded-md border border-[#262c36] bg-[#11141a] hover:border-[#3b82f6]/40 inline-flex items-center gap-1.5 text-[11px] text-[#cbd5e1] cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Refresh</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="patterns-new-candidate-btn"
+                  onClick={() => {
+                    setRecordOpen(prev => !prev);
+                    setSyncOpen(false);
+                    setCandError(null);
+                  }}
+                  className="h-8 px-3 rounded-md border border-[#3b82f6]/45 bg-[#3b82f6]/15 hover:bg-[#3b82f6]/25 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#eef2f7] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5 text-[#93c5fd]" />
+                  <span>Record Candidate</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="patterns-sync-toggle-btn"
+                  onClick={() => {
+                    setSyncOpen(prev => !prev);
+                    setRecordOpen(false);
+                    setSyncErrorMsg(null);
+                    setSyncStatusMsg(null);
+                  }}
+                  className="h-8 px-3 rounded-md border border-[#262c36] bg-[#11141a] hover:border-[#3b82f6]/40 inline-flex items-center gap-1.5 text-[11px] font-medium text-[#cbd5e1] cursor-pointer"
+                >
+                  <GitBranch className="w-3.5 h-3.5 text-[#93c5fd]" />
+                  <span>Team Sync</span>
+                </button>
+              </div>
+            </div>
+
+            {recordOpen && (
+              <form
+                onSubmit={handleRecordCandidateSubmit}
+                data-testid="patterns-record-drawer"
+                className="max-w-3xl mx-auto rounded-lg border border-[#3b82f6]/40 bg-[#11141a] p-4 space-y-3 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[#262c36] pb-2">
+                  <span className="font-semibold text-[#eef2f7]">Record Pattern Candidate</span>
+                  <button
+                    type="button"
+                    onClick={() => setRecordOpen(false)}
+                    className="text-[11px] text-[#a0aab8] hover:text-[#eef2f7] cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                {candError && (
+                  <div data-testid="patterns-record-error" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-rose-200">
+                    {candError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#cbd5e1]">Domain</span>
+                    <select
+                      data-testid="patterns-record-domain"
+                      value={candDomain}
+                      onChange={e => setCandDomain(e.target.value as PatternDomain)}
+                      className="w-full h-8 px-2 rounded-md border border-[#262c36] bg-[#0a0c10] text-xs text-[#eef2f7]"
+                    >
+                      {PATTERN_DOMAINS.map(d => (
+                        <option key={d} value={d}>{d}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#cbd5e1]">Title</span>
+                    <input
+                      type="text"
+                      data-testid="patterns-record-title"
+                      value={candTitle}
+                      onChange={e => {
+                        const v = e.target.value;
+                        setCandTitle(v);
+                        if (!candIdEdited) {
+                          const s = slugifyCandidateId(v);
+                          setCandId(s);
+                          if (!candIntent.trim()) setCandIntent(`${candDomain}.custom.${s}`);
+                        }
+                      }}
+                      className="w-full h-8 px-2.5 rounded-md border border-[#262c36] bg-[#0a0c10] text-xs text-[#eef2f7]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#cbd5e1]">Pattern ID</span>
+                    <input
+                      type="text"
+                      data-testid="patterns-record-id"
+                      value={candId}
+                      onChange={e => {
+                        setCandIdEdited(true);
+                        setCandId(e.target.value);
+                      }}
+                      className="w-full h-8 px-2.5 rounded-md border border-[#262c36] bg-[#0a0c10] font-mono text-xs text-[#eef2f7]"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#cbd5e1]">Intent Signature</span>
+                    <input
+                      type="text"
+                      data-testid="patterns-record-intent"
+                      value={candIntent}
+                      onChange={e => setCandIntent(e.target.value)}
+                      placeholder="e.g. md.group.kill_listener"
+                      className="w-full h-8 px-2.5 rounded-md border border-[#262c36] bg-[#0a0c10] font-mono text-xs text-[#eef2f7]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-[#cbd5e1]">Anti-Pattern Matcher (optional)</span>
+                    <input
+                      type="text"
+                      data-testid="patterns-record-antipattern"
+                      value={candAntiPattern}
+                      onChange={e => setCandAntiPattern(e.target.value)}
+                      placeholder="Deprecated substring flagged in Diagnostics"
+                      className="w-full h-8 px-2.5 rounded-md border border-[#262c36] bg-[#0a0c10] font-mono text-xs text-[#eef2f7]"
+                    />
+                  </label>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-[#cbd5e1]">Snippet Body (XML or Lua)</span>
+                  <textarea
+                    rows={4}
+                    data-testid="patterns-record-snippet"
+                    value={candSnippet}
+                    onChange={e => setCandSnippet(e.target.value)}
+                    className="w-full p-2.5 rounded-md border border-[#262c36] bg-[#0a0c10] font-mono text-[11px] text-[#eef2f7]"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-[#cbd5e1]">Rationale</span>
+                  <input
+                    type="text"
+                    data-testid="patterns-record-rationale"
+                    value={candRationale}
+                    onChange={e => setCandRationale(e.target.value)}
+                    className="w-full h-8 px-2.5 rounded-md border border-[#262c36] bg-[#0a0c10] text-xs text-[#eef2f7]"
+                  />
+                </label>
+
+                {candSnippet.trim() && (
+                  <div className={`rounded-md border px-3 py-2 flex items-center gap-2 text-[11px] ${
+                    candidatePortability.portable
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                      : 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                  }`}>
+                    {candidatePortability.portable ? (
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      {candidatePortability.portable
+                        ? 'Portability check passed -> stored as verified_static.'
+                        : `Portability flagged (${candidatePortability.violations.join('; ')}) -> stored as draft.`}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRecordOpen(false)}
+                    className="h-8 px-3 rounded-md border border-[#262c36] bg-[#0a0c10] text-xs text-[#cbd5e1] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    data-testid="patterns-record-submit"
+                    disabled={candBusy}
+                    className="h-8 px-3.5 rounded-md border border-[#3b82f6]/55 bg-[#3b82f6]/20 hover:bg-[#3b82f6]/30 text-xs font-semibold text-[#eef2f7] cursor-pointer disabled:opacity-40"
+                  >
+                    {candBusy ? 'Saving...' : 'Save Candidate'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {syncOpen && (
+              <div
+                data-testid="patterns-sync-drawer"
+                className="max-w-3xl mx-auto rounded-lg border border-[#262c36] bg-[#11141a] p-4 space-y-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262c36] pb-2">
+                  <div>
+                    <span className="font-semibold text-[#eef2f7]">Git-JSON Pattern Snapshot Exchange</span>
+                    <p className="text-[11px] text-[#a0aab8]">
+                      Conflict-free WAL merge via <code className="font-mono">x4forge.pattern-library.v1</code> JSON (never copy raw .db files over network shares).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSyncOpen(false)}
+                    className="text-[11px] text-[#a0aab8] hover:text-[#eef2f7] cursor-pointer"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                {syncErrorMsg && (
+                  <div data-testid="patterns-sync-error" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-rose-200">
+                    {syncErrorMsg}
+                  </div>
+                )}
+                {syncStatusMsg && (
+                  <div data-testid="patterns-sync-status" className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-emerald-200">
+                    {syncStatusMsg}
+                  </div>
+                )}
+
+                <textarea
+                  rows={6}
+                  data-testid="patterns-sync-json"
+                  placeholder='Click "Export Snapshot" or paste an x4forge.pattern-library.v1 JSON bundle here...'
+                  value={syncJsonText}
+                  onChange={e => setSyncJsonText(e.target.value)}
+                  className="w-full p-2.5 rounded-md border border-[#262c36] bg-[#0a0c10] font-mono text-[11px] text-[#cbd5e1]"
+                />
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    data-testid="patterns-export-btn"
+                    disabled={syncBusy}
+                    onClick={() => void handleExportSnapshot()}
+                    className="h-8 px-3 rounded-md border border-[#262c36] bg-[#0a0c10] hover:border-[#3b82f6]/40 inline-flex items-center gap-1.5 text-xs text-[#cbd5e1] cursor-pointer disabled:opacity-40"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Export Snapshot</span>
+                  </button>
+                  {syncJsonText.trim() && (
+                    <button
+                      type="button"
+                      data-testid="patterns-copy-snapshot-btn"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(syncJsonText);
+                        setSyncStatusMsg('Copied snapshot JSON to clipboard.');
+                      }}
+                      className="h-8 px-3 rounded-md border border-[#262c36] bg-[#0a0c10] hover:border-[#3b82f6]/40 text-xs text-[#cbd5e1] cursor-pointer"
+                    >
+                      Copy JSON
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="patterns-import-btn"
+                    disabled={syncBusy || !syncJsonText.trim()}
+                    onClick={() => void handleImportSnapshot()}
+                    className="h-8 px-3.5 rounded-md border border-[#3b82f6]/55 bg-[#3b82f6]/20 hover:bg-[#3b82f6]/30 inline-flex items-center gap-1.5 text-xs font-semibold text-[#eef2f7] cursor-pointer disabled:opacity-40"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Import / Merge JSON</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {!activePattern ? (
               <EmptyState
-                title="No proven MD patterns matched"
-                description="Clear the search filter to browse compile-clean MD patterns with shipping mod provenance."
+                title="No shared WAL patterns matched"
+                description="Clear the search filter or toggle Superseded to browse canonical X4 patterns."
                 icon={<Puzzle className="w-5 h-5" />}
                 dataTestId="docs-empty-state"
               />
@@ -504,20 +1201,46 @@ export default function WikiBrowser({
               <div className="max-w-3xl mx-auto rounded-lg border border-[#262c36] bg-[#11141a] p-5 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#262c36] pb-4">
                   <div className="min-w-0 space-y-1">
-                    <StatusPill tone="success" dot>Oracle-verified MD pattern</StatusPill>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusPill tone={patternStatusTone(activePattern.status)} dot>
+                        {patternStatusLabel(activePattern.status)} · v{activePattern.version}
+                      </StatusPill>
+                      <span className="text-[11px] font-mono text-[#93c5fd]">{activePattern.domain} · {activePattern.intentSignature}</span>
+                    </div>
                     <h3 className="text-base font-semibold text-[#eef2f7]">{activePattern.title}</h3>
-                    <p className="text-xs text-[#a0aab8] leading-relaxed">{activePattern.blurb}</p>
+                    {activePattern.rationale && (
+                      <p className="text-xs text-[#a0aab8] leading-relaxed">{activePattern.rationale}</p>
+                    )}
+                    {activePattern.supersededBy && (
+                      <div className="text-[11px] text-amber-300 font-mono">
+                        Superseded by: {activePattern.supersededBy}
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      data-testid="docs-stamp-pattern-btn"
-                      onClick={handleStampPattern}
-                      className="h-8 px-3 rounded-md border border-[#3b82f6]/50 bg-[#3b82f6]/20 hover:bg-[#3b82f6]/30 inline-flex items-center gap-1.5 text-xs font-semibold text-[#eef2f7] transition-colors cursor-pointer"
-                    >
-                      <Layers className="w-3.5 h-3.5 text-[#93c5fd]" />
-                      <span>Stamp into Workspace</span>
-                    </button>
+                    {(BUILTIN_MD_PATTERN_IDS.has(activePattern.id) || activePattern.domain === 'lua') && (
+                      <button
+                        type="button"
+                        data-testid="docs-stamp-pattern-btn"
+                        onClick={handleStampPattern}
+                        className="h-8 px-3 rounded-md border border-[#3b82f6]/50 bg-[#3b82f6]/20 hover:bg-[#3b82f6]/30 inline-flex items-center gap-1.5 text-xs font-semibold text-[#eef2f7] transition-colors cursor-pointer"
+                      >
+                        <Layers className="w-3.5 h-3.5 text-[#93c5fd]" />
+                        <span>{BUILTIN_MD_PATTERN_IDS.has(activePattern.id) ? 'Stamp into Workspace' : 'Append Lua'}</span>
+                      </button>
+                    )}
+                    {activePattern.createdBy !== 'builtin' && activePattern.status !== 'draft' && (
+                      <button
+                        type="button"
+                        data-testid="patterns-revert-btn"
+                        disabled={revertBusy}
+                        onClick={() => void handleRevertPromotion()}
+                        className="h-8 px-3 rounded-md border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 inline-flex items-center gap-1.5 text-xs font-semibold text-amber-200 cursor-pointer disabled:opacity-40"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>{revertBusy ? 'Reverting...' : 'Revert Promotion'}</span>
+                      </button>
+                    )}
                     {onOpenBlueprint && stampedNotice && (
                       <button
                         type="button"
@@ -537,14 +1260,94 @@ export default function WikiBrowser({
                   </div>
                 )}
 
+                {patternNotice && (
+                  <div data-testid="patterns-action-notice" className="rounded-md border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span>{patternNotice}</span>
+                  </div>
+                )}
+
+                {patternError && (
+                  <div data-testid="patterns-action-error" className="rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                    {patternError}
+                  </div>
+                )}
+
                 <div className="rounded-lg border border-[#262c36] bg-[#0a0c10] p-3.5 space-y-1.5 text-xs">
-                  <div className="text-[11px] font-semibold text-[#eef2f7]">Provenance</div>
-                  <div className="text-[#cbd5e1]"><span className="text-[#687385]">Source mod:</span> {activePattern.provenance.provenMod}</div>
-                  <div className="font-mono text-[11px] text-[#93c5fd] break-all"><span className="font-sans text-[#687385]">Reference file:</span> {activePattern.provenance.file}</div>
-                  <p className="text-[#a0aab8] leading-relaxed pt-1">{activePattern.provenance.note}</p>
+                  <div className="text-[11px] font-semibold text-[#eef2f7]">Provenance & Metadata</div>
+                  <div className="text-[#cbd5e1]"><span className="text-[#687385]">ID:</span> <span className="font-mono">{activePattern.id}</span> · <span className="text-[#687385]">Created by:</span> {activePattern.createdBy}</div>
+                  {typeof activePattern.provenance?.provenMod === 'string' && (
+                    <div className="text-[#cbd5e1]"><span className="text-[#687385]">Source mod:</span> {activePattern.provenance.provenMod}</div>
+                  )}
+                  {typeof activePattern.provenance?.file === 'string' && (
+                    <div className="font-mono text-[11px] text-[#93c5fd] break-all"><span className="font-sans text-[#687385]">Reference file:</span> {activePattern.provenance.file}</div>
+                  )}
+                  {typeof activePattern.provenance?.note === 'string' && (
+                    <p className="text-[#a0aab8] leading-relaxed pt-1">{activePattern.provenance.note}</p>
+                  )}
+                  {activePattern.antiPatternBody && (
+                    <div className="pt-1 text-[11px] text-amber-300">
+                      <span className="text-[#687385]">Deprecated anti-pattern matcher:</span>{' '}
+                      <code className="font-mono">{activePattern.antiPatternBody}</code>
+                    </div>
+                  )}
                 </div>
 
-                <DocsCodeBlock code={patternXml} lang="xml" label="Compiled MD XML Preview" />
+                <DocsCodeBlock
+                  code={activePattern.snippetBody}
+                  lang={activePattern.domain === 'lua' ? 'lua' : 'xml'}
+                  label={activePattern.domain === 'lua' ? 'Canonical Lua Snippet' : 'Compiled Pattern XML Preview'}
+                />
+
+                {selectedPatternDetail && selectedPatternDetail.patternId === activePattern.id && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="rounded-lg border border-[#262c36] bg-[#0a0c10] p-3 space-y-2">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#eef2f7]">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[#93c5fd]" />
+                        <span>Evidence Receipts ({selectedPatternDetail.receipts.length})</span>
+                      </div>
+                      {selectedPatternDetail.receipts.length === 0 ? (
+                        <div className="text-[11px] text-[#687385]">No runtime receipts recorded yet.</div>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {selectedPatternDetail.receipts.slice(0, 5).map(rc => (
+                            <li key={rc.receiptId} className="rounded border border-[#262c36] bg-[#11141a] p-2 text-[11px]">
+                              <div className="font-mono text-[#eef2f7]">{rc.modId || 'mod'} · {rc.sourceHash}</div>
+                              <div className="text-[#a0aab8]">
+                                staticClean={String(rc.staticClean)} · debugLogClean={String(rc.debugLogClean)} · portable={String(rc.portable)}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      {selectedPatternDetail.metrics.length > 0 && (
+                        <div className="pt-1 border-t border-[#262c36]/70 text-[11px] text-[#cbd5e1] font-mono">
+                          Latest metric: pitfalls={selectedPatternDetail.metrics[0].pitfallCount}, timers={selectedPatternDetail.metrics[0].pollingTimerCount}, cost={selectedPatternDetail.metrics[0].runtimeCostMs}ms
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="rounded-lg border border-[#262c36] bg-[#0a0c10] p-3 space-y-2">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#eef2f7]">
+                        <History className="w-3.5 h-3.5 text-[#93c5fd]" />
+                        <span>Revision History ({selectedPatternDetail.revisions.length})</span>
+                      </div>
+                      {selectedPatternDetail.revisions.length === 0 ? (
+                        <div className="text-[11px] text-[#687385]">Builtin seed revision.</div>
+                      ) : (
+                        <ul className="space-y-1.5">
+                          {selectedPatternDetail.revisions.slice(0, 5).map(rev => (
+                            <li key={rev.revisionId} className="rounded border border-[#262c36] bg-[#11141a] p-2 text-[11px]">
+                              <div className="font-mono text-[#93c5fd]">{rev.previousStatus} → {rev.nextStatus}</div>
+                              <div className="text-[#cbd5e1]">{rev.diffSummary}</div>
+                              <div className="text-[#687385]">{rev.actor}</div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </main>

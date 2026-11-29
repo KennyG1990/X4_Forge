@@ -1,7 +1,33 @@
-import { expect, test } from './request-transport';
+import { expect, test, type Page } from './request-transport';
 import { buildTemplateWorkspace } from '../../src/lib/modTemplates';
 import { buildMergedGalaxyMap } from '../../src/lib/galaxyMap';
 import { readServerWorkspace, seedServerWorkspace } from './ephemeral';
+
+async function gotoAndDismissStartupOverlays(page: Page) {
+  const schemaConfigDone = page
+    .waitForResponse(
+      res => res.url().includes('/api/schema/config') && res.request().method() === 'GET',
+      { timeout: 15_000 },
+    )
+    .catch(() => null);
+  await page.goto('/');
+  await expect(page.getByTestId('studio-workspace')).toBeVisible({ timeout: 15_000 });
+  await schemaConfigDone;
+
+  const wizard = page.getByTestId('first-run-wizard');
+  await wizard.waitFor({ state: 'visible', timeout: 2_500 }).catch(() => undefined);
+  if (await wizard.isVisible()) {
+    await wizard.getByRole('button', { name: 'Dismiss setup' }).click();
+    await expect(wizard).toHaveCount(0);
+  }
+
+  const healthCard = page.getByTestId('health-card');
+  await healthCard.waitFor({ state: 'visible', timeout: 1_500 }).catch(() => undefined);
+  if (await healthCard.isVisible()) {
+    await page.getByTestId('health-card-dismiss').click();
+    await expect(healthCard).toHaveCount(0);
+  }
+}
 
 test('Docs & Pattern Library renders Markdown/code cleanly and unconfigured Galaxy shows actionable copy without route leaks (UI-P6A)', async ({ page }) => {
   test.setTimeout(120_000);
@@ -17,12 +43,7 @@ test('Docs & Pattern Library renders Markdown/code cleanly and unconfigured Gala
     }
   });
 
-  await page.goto('/');
-  const healthCard = page.getByTestId('health-card');
-  await healthCard.waitFor({ state: 'visible', timeout: 1_500 }).catch(() => undefined);
-  if (await healthCard.isVisible()) {
-    await page.getByTestId('health-card-dismiss').click();
-  }
+  await gotoAndDismissStartupOverlays(page);
 
   // 1. Guides & Reference: rendered Markdown (<strong>, <code>), zero literal ** tokens, and negative search fallback.
   await page.locator('[data-workspace-view="wiki"]').click();
@@ -128,12 +149,7 @@ test('Galaxy Map renders cluster and sector SVG map without route leaks (UI-P6A)
     body: JSON.stringify({ success: true, ...map }),
   }));
 
-  await page.goto('/');
-  const healthCard = page.getByTestId('health-card');
-  await healthCard.waitFor({ state: 'visible', timeout: 1_500 }).catch(() => undefined);
-  if (await healthCard.isVisible()) {
-    await page.getByTestId('health-card-dismiss').click();
-  }
+  await gotoAndDismissStartupOverlays(page);
 
   await page.locator('[data-workspace-view="galaxy"]').click();
   const galaxy = page.getByTestId('galaxy-map-view');

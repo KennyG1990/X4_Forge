@@ -43,6 +43,14 @@ import {
   MAX_MD_DEFINITION_SOURCE, readMdDefinitionDocument, resolveMdDefinition, resolveMdReferences,
   type MdDefinitionDocument,
 } from "./langNav";
+import {
+  PATTERN_COMMAND_DOMAINS,
+  buildPatternRecordPayload,
+  defaultIntentSignature,
+  inferPatternDomainFromEditor,
+  slugifyPatternId,
+  type PatternCommandDomain,
+} from "./patternLibraryCommand";
 import { registerMdRenameCommand } from "./mdRenameHost";
 import { registerPropertyCorrection, type PropertyCorrectionAccess, type PropertyCorrectionValidation } from "./propertyCorrectionHost";
 import { registerWorkspaceScriptSymbols } from "./workspaceScriptSymbolsHost";
@@ -1926,6 +1934,7 @@ export function activate(context: vscode.ExtensionContext): void {
       vscode.commands.registerCommand("x4forge.refreshAgentBrief", () => refreshAgentBrief(context)),
       vscode.commands.registerCommand("x4forge.generateProof", () => generateProof(context)),
       vscode.commands.registerCommand("x4forge.checkModConflicts", () => checkModConflicts(context)),
+      vscode.commands.registerCommand("x4forge.saveSelectionToPatternLibrary", () => saveSelectionToPatternLibrary(context)),
     );
     registerLangProviders(context);
     registerNavProviders(context);
@@ -3534,6 +3543,134 @@ async function checkModConflicts(context: vscode.ExtensionContext): Promise<void
     outcome = 'error';
     conflictCollection?.clear();
     showBackendError(`Check Mod Conflicts failed: ${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    finish(outcome);
+  }
+}
+
+async function saveSelectionToPatternLibrary(context: vscode.ExtensionContext): Promise<void> {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor) {
+    void vscode.window.showInformationMessage("X4 Forge: Open an XML or Lua editor and select code to save as a pattern.");
+    return;
+  }
+  const selectedText = editor.document.getText(editor.selection);
+  if (!selectedText.trim()) {
+    void vscode.window.showInformationMessage("X4 Forge: Select non-empty XML or Lua code before saving to the pattern library.");
+    return;
+  }
+
+  const inferredDomain = inferPatternDomainFromEditor(
+    editor.document.fileName,
+    editor.document.languageId,
+    selectedText,
+  );
+  const fileBase = path.basename(editor.document.fileName || "selection", path.extname(editor.document.fileName || ""));
+  const title = await vscode.window.showInputBox({
+    title: "Save Selection to X4 Forge Pattern Library",
+    prompt: "Pattern title",
+    value: `${fileBase} pattern`.replace(/[_-]+/g, " ").trim(),
+    ignoreFocusOut: true,
+  });
+  if (title === undefined || !title.trim()) return;
+
+  const suggestedId = slugifyPatternId(title);
+  const id = await vscode.window.showInputBox({
+    title: "Pattern ID",
+    prompt: "Unique ASCII ID ([A-Za-z0-9_.-])",
+    value: suggestedId,
+    ignoreFocusOut: true,
+  });
+  if (id === undefined || !id.trim()) return;
+
+  const domainItems = [
+    { label: inferredDomain, description: "Inferred from active editor" },
+    ...PATTERN_COMMAND_DOMAINS
+      .filter(d => d !== inferredDomain)
+      .map(d => ({ label: d, description: "X4 pattern domain" })),
+  ];
+  const domainPick = await vscode.window.showQuickPick(domainItems, {
+    title: "Select Pattern Domain",
+    placeHolder: `Inferred: ${inferredDomain}`,
+    ignoreFocusOut: true,
+  });
+  if (!domainPick) return;
+  const domain = domainPick.label as PatternCommandDomain;
+
+  const intentSignature = await vscode.window.showInputBox({
+    title: "Intent Signature",
+    prompt: "Normalized intent key used to group competing canonical patterns",
+    value: defaultIntentSignature(domain, id),
+    ignoreFocusOut: true,
+  });
+  if (intentSignature === undefined || !intentSignature.trim()) return;
+
+  const rationale = await vscode.window.showInputBox({
+    title: "Rationale (optional)",
+    prompt: "Why this X4 idiom is safe, fast, or preferred",
+    value: "",
+    ignoreFocusOut: true,
+  });
+  if (rationale === undefined) return;
+
+  const built = buildPatternRecordPayload({
+    id,
+    domain,
+    title,
+    intentSignature,
+    snippetBody: selectedText,
+    rationale,
+    filePath: editor.document.fileName,
+    languageId: editor.document.languageId,
+  });
+  if (built.ok === false) {
+    showBackendError(built.error);
+    return;
+  }
+
+  const finish = beginNativeOperation("native.command");
+  let outcome: ForgePerformanceOutcome = "ok";
+  try {
+    const handle = await ensureBackend(context);
+    if (!handle.owned || !handle.token) {
+      void vscode.window.showInformationMessage(
+        "X4 Forge: attached to an externally-run Forge without a write credential. Use Studio WikiBrowser or Canvas to record patterns there.",
+      );
+      return;
+    }
+    const res = await fetch(`${handle.baseUrl}/api/agent/patterns/record`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${handle.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(built.payload),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      error?: string;
+      pattern?: { id: string; status: string; version: number };
+      portability?: { portable: boolean; violations?: string[] };
+    };
+    if (!res.ok) {
+      outcome = "error";
+      showBackendError(data.error || `HTTP ${res.status}`);
+      return;
+    }
+    const saved = data.pattern;
+    if (data.portability?.portable === false) {
+      const reasons = (data.portability.violations || []).join("; ");
+      void vscode.window.showWarningMessage(
+        `X4 Forge: Saved pattern "${saved?.id || id}" as draft (portability check flagged: ${reasons || "mod-private reference"}).`,
+      );
+    } else {
+      void vscode.window.showInformationMessage(
+        `X4 Forge: Saved pattern "${saved?.id || id}" (${saved?.status || "draft"} v${saved?.version ?? 1}) to shared WAL library.`,
+      );
+    }
+  } catch (err) {
+    outcome = "error";
+    showBackendError(`Save pattern failed: ${err instanceof Error ? err.message : String(err)}`);
   } finally {
     finish(outcome);
   }

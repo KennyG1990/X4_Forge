@@ -129,8 +129,21 @@
       {
         "command": "x4forge.checkModConflicts",
         "title": "X4 Forge: Check Installed Mod Conflicts"
+      },
+      {
+        "command": "x4forge.saveSelectionToPatternLibrary",
+        "title": "X4 Forge: Save Selection to Pattern Library"
       }
     ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "x4forge.saveSelectionToPatternLibrary",
+          "when": "editorHasSelection && (editorLangId == xml || editorLangId == lua)",
+          "group": "x4forge@1"
+        }
+      ]
+    },
     "configuration": {
       "title": "X4 Forge Studio",
       "properties": {

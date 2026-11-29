@@ -7203,8 +7203,13 @@ export const FORGE_UI_ACTION_PARITY_CENSUS: readonly ForgeUiActionParityRowV1[] 
     id: 'patterns.library.manage',
     domain: 'help-and-navigation',
     title: 'Search, record, evidence-promote, revert, export, and sync shared SQLite WAL X4 patterns',
-    status: 'partial',
-    uiAnchors: ['src/components/WikiBrowser.tsx::WikiBrowser'],
+    status: 'available',
+    uiAnchors: [
+      'src/components/WikiBrowser.tsx::WikiBrowser',
+      'src/components/Canvas.tsx::canvas-save-pattern-btn',
+      'src/components/DiagnosticsCenter.tsx::DeprecatedPatternBanner',
+      'vscode-extension/src/extension.ts::x4forge.saveSelectionToPatternLibrary',
+    ],
     capabilityIdentities: [
       'pattern.library.export@1',
       'pattern.library.receipt@1',
@@ -7229,8 +7234,10 @@ export const FORGE_UI_ACTION_PARITY_CENSUS: readonly ForgeUiActionParityRowV1[] 
       'search_pattern_library',
       'sync_pattern_library',
     ],
+    coverage: {
+      extensionCommands: ['x4forge.saveSelectionToPatternLibrary'],
+    },
     ownerIssue: '#19',
-    missingBehavior: 'All six SQLite WAL pattern library HTTP and MCP operations (search, export, record, receipt, revert, sync) are wired across Rust and Node; Studio WikiBrowser MD Patterns, Canvas Save Selection, VS Code Save Selection, and Diagnostics deprecation hints wire in UI-P8C.',
   },
   {
     id: 'preferences.extension_host.configure',

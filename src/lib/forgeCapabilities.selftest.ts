@@ -679,7 +679,7 @@ export async function runForgeCapabilitiesSelftest(): Promise<{ pass: boolean; c
       builtCensus.censusHash === builtCensusSecond.censusHash &&
       FORGE_UI_ACTION_PARITY_DOMAINS.every(domain => coveredDomains.has(domain)) &&
       builtCensus.summary.totalActions === FORGE_UI_ACTION_PARITY_CENSUS.length &&
-      builtCensus.summary.available === 24 &&
+      builtCensus.summary.available === 25 &&
       builtCensus.summary.approvalRequired === 2 &&
       builtCensus.summary.missing === 6 &&
       builtCensus.summary.available + builtCensus.summary.approvalRequired + builtCensus.summary.partial + builtCensus.summary.missing === builtCensus.summary.totalActions &&
