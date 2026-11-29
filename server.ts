@@ -177,6 +177,7 @@ import { isNativeInstanceId } from './shared/nativePerformanceProtocol';
 import { performance as nativeBrokerClock } from 'node:perf_hooks';
 import { captureDeploymentSnapshot, computeDeployCandidateIdentity, DeploymentSnapshotRootError, DeploymentSnapshotStorageError, type DeploymentSnapshot } from './src/server/deploymentSnapshot';
 import { previewLuaRegistrationChange } from './src/server/deployLuaRegistration';
+import { previewDeployReloadAdvisory } from './src/server/deployReloadComparison';
 import { PROJECT_CHECKS_MAX_BYTES, PROJECT_CHECKS_PATH } from './src/server/projectCheckProposal';
 import { projectCheckApprovalCoordinationKey } from './src/server/projectCheckApproval';
 import { loadNativeProjectCheckAuthority, openNativeProjectCheckOwnerAuthority, openNativeProjectCheckProof, openNativeProjectCheckStaging,
@@ -23910,7 +23911,8 @@ function deployVerifyHandler(req: express.Request, res: express.Response, lease?
       }));
     }
     const luaRegistration = previewLuaRegistrationChange(snapshot, targetRoot, deploymentEffect.preserved);
-    const effect = luaRegistration ? { ...deploymentEffect, luaRegistration } : deploymentEffect;
+    const reloadAdvisory = previewDeployReloadAdvisory(snapshot, targetRoot, deploymentEffect, luaRegistration);
+    const effect = { ...deploymentEffect, ...(luaRegistration ? { luaRegistration } : {}), reloadAdvisory };
     validationStagesMs.effect = performance.now() - effectStartedAt;
 
     const assertCurrentSource = () => inStage('sourceRecheck', () => {

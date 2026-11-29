@@ -81,19 +81,30 @@ export interface LuaBootRunSummary {
   tracked: number;
   observed: number;
   missing: number | null;
+  needsReloadUiAfterLoad: boolean;
+  advisory: string | null;
   files: Array<{ path: string; state: 'observed' | 'missing' | 'unconfirmed' }>;
 }
 
 export function summarizeLuaBootRun(manifest: ValidLuaBootManifest, state: LuaBootRunState): LuaBootRunSummary {
   const { registered, files } = manifest;
   const { run, completed, observed } = state;
+  const missing = completed ? files.length - observed.size : null;
+  const needsReloadUiAfterLoad = Boolean(completed && observed.size > 0 && missing !== null && missing > 0);
+  const advisory = !completed || missing === null || missing === 0
+    ? null
+    : observed.size > 0
+      ? `${missing} of ${files.length} registered Lua file(s) did not start while ${observed.size} sibling file(s) ran — needs /reloadui after the load (savegame loads reuse the cached ui.xml file list).`
+      : `0 of ${files.length} registered Lua file(s) produced a boot marker during run '${run ?? 'unknown'}' — verify ui.xml registration and debug log output.`;
   return {
     status: completed ? 'complete' : run ? 'awaiting-completion' : 'window-unavailable',
     run,
     registered,
     tracked: files.length,
     observed: observed.size,
-    missing: completed ? files.length - observed.size : null,
+    missing,
+    needsReloadUiAfterLoad,
+    advisory,
     files: files.map(path => ({ path,
       state: observed.has(pathKey(path)) ? 'observed' : completed ? 'missing' : 'unconfirmed' })),
   };

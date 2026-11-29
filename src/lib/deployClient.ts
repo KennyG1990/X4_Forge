@@ -1,3 +1,4 @@
+import type { DeployReloadAdvisory } from './deployReloadAdvisory';
 import type { ValidationCoverageGap } from './validationEvidence';
 
 export function bindDeployPreview(body: Record<string, unknown>, preview: Record<string, unknown>) {
@@ -52,6 +53,7 @@ export interface DeployReviewData {
     preserved?: string[];
     luaRegistration?: { status: 'added'; addedCount: number; addedPaths: string[]; restartMayBeRequired: true }
       | { status: 'unavailable'; detail: string };
+    reloadAdvisory?: DeployReloadAdvisory;
   };
   validation?: {
     evidence?: { coverage?: { gaps?: ValidationCoverageGap[] } };

@@ -8,9 +8,11 @@ import DeployValidationSummary from '../src/components/DeployValidationSummary';
 import { deployReviewView, deployValidationLabel, prepareDeployReview, type DeployReviewData } from '../src/lib/deployClient';
 import { parseCatManifest, writeCatDatCatalogs } from '../src/lib/x4CatDat';
 import { previewLuaRegistrationChange } from '../src/server/deployLuaRegistration';
+import { previewDeployReloadAdvisory } from '../src/server/deployReloadComparison';
 import { installedLuaBootCoverage } from '../src/server/installedLuaBootCoverage';
 import type { DeploymentSnapshot } from '../src/server/deploymentSnapshot';
 import { readX4MenuLuaPaths } from '../src/lib/x4UiSourceBundle';
+import type { DeployReloadAdvisory } from '../src/lib/deployReloadAdvisory';
 
 const fixtures=JSON.parse(fs.readFileSync('tests/fixtures/forge-regression/deploy-responses.json','utf8'));
 const checks:string[]=[];
@@ -174,5 +176,156 @@ check('failed-response-with-committed-receipt-stays-qualified', () => {
   const preview = deployReviewView({ ...result, dryRun: true });
   assert.equal(preview.title, 'Preview — not deployed');
   assert.equal(preview.confirmed, false);
+});
+check('deploy-reload-advisory-classifies-disk-scenarios', () => {
+  const parent = fs.realpathSync.native(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(parent, 'x4-reload-advisory-'));
+  try {
+    const target = path.join(root, 'mod_alpha');
+    fs.mkdirSync(path.join(target, 'md'), { recursive: true });
+    fs.mkdirSync(path.join(target, 'ui'), { recursive: true });
+
+    const baseMd = '<mdscript name="qa"><cues><cue name="ParentA"><cues><cue name="Worker"/></cues></cue><cue name="ParentB"/></cues></mdscript>';
+    const baseLua = 'DebugError("v1")';
+    const baseUiXml = '<addon name="qa"><environment type="menus"><file name="ui/panel.lua"/></environment></addon>';
+
+    fs.writeFileSync(path.join(target, 'md', 'qa.xml'), baseMd);
+    fs.writeFileSync(path.join(target, 'ui', 'panel.lua'), baseLua);
+    fs.writeFileSync(path.join(target, 'ui.xml'), baseUiXml);
+
+    const makeSnap = (files: Array<{ path: string; content: string }>) => ({
+      plan: { entries: files.map(f => ({ path: f.path, size: Buffer.byteLength(f.content) })) },
+      files,
+      manifest: { format: 'loose' as const },
+    });
+    const baseEffect = { added: [], overwritten: [], deleted: [], preserved: [] };
+
+    // (a) Lua-only byte edit -> /reloadui
+    const luaOnlySnap = makeSnap([
+      { path: 'md/qa.xml', content: baseMd },
+      { path: 'ui/panel.lua', content: 'DebugError("v2")' },
+      { path: 'ui.xml', content: baseUiXml },
+    ]);
+    const luaRegA = previewLuaRegistrationChange(luaOnlySnap as DeploymentSnapshot, target, []);
+    const resA = previewDeployReloadAdvisory(luaOnlySnap, target, baseEffect, luaRegA);
+    assert.equal(resA.status, 'classified');
+    if (resA.status === 'classified') {
+      assert.equal(resA.action, 'reloadui');
+      assert.deepEqual(resA.commands, ['/reloadui']);
+      assert.equal(resA.changedCounts.md, 0);
+      assert.equal(resA.changedCounts.lua, 1);
+    }
+
+    // (b) Existing MD cue edit (unchanged parent) -> /refreshmd
+    const mdEdit = '<mdscript name="qa"><cues><cue name="ParentA"><actions><debug_text text="\'v2\'"/></actions><cues><cue name="Worker"/></cues></cue><cue name="ParentB"/></cues></mdscript>';
+    const mdOnlySnap = makeSnap([
+      { path: 'md/qa.xml', content: mdEdit },
+      { path: 'ui/panel.lua', content: baseLua },
+      { path: 'ui.xml', content: baseUiXml },
+    ]);
+    const resB = previewDeployReloadAdvisory(mdOnlySnap, target, baseEffect, previewLuaRegistrationChange(mdOnlySnap as DeploymentSnapshot, target, []));
+    assert.equal(resB.status, 'classified');
+    if (resB.status === 'classified') {
+      assert.equal(resB.action, 'refreshmd');
+      assert.deepEqual(resB.commands, ['/refreshmd']);
+      assert.equal(resB.cueParentRestructures.length, 0);
+    }
+
+    // (c) New ui.xml Lua file added -> reloadui_or_restart + needsExtraReloadUiAfterLoad
+    const expandedUiXml = '<addon name="qa"><environment type="menus"><file name="ui/panel.lua"/><file name="ui/new_panel.lua"/></environment></addon>';
+    const newLuaSnap = makeSnap([
+      { path: 'md/qa.xml', content: baseMd },
+      { path: 'ui/panel.lua', content: baseLua },
+      { path: 'ui/new_panel.lua', content: 'DebugError("new")' },
+      { path: 'ui.xml', content: expandedUiXml },
+    ]);
+    const luaRegC = previewLuaRegistrationChange(newLuaSnap as DeploymentSnapshot, target, []);
+    const resC = previewDeployReloadAdvisory(newLuaSnap, target, { ...baseEffect, added: [{ path: 'ui/new_panel.lua', bytes: 17 }] }, luaRegC);
+    assert.equal(resC.status, 'classified');
+    if (resC.status === 'classified') {
+      assert.equal(resC.action, 'reloadui_or_restart');
+      assert.equal(resC.needsExtraReloadUiAfterLoad, true);
+      assert.deepEqual(resC.addedLuaRegistrations, ['ui/new_panel.lua']);
+    }
+
+    // (d) Cue parent moved (ParentA -> ParentB) -> savegame_load
+    const movedMd = '<mdscript name="qa"><cues><cue name="ParentA"/><cue name="ParentB"><cues><cue name="Worker"/></cues></cue></cues></mdscript>';
+    const movedSnap = makeSnap([
+      { path: 'md/qa.xml', content: movedMd },
+      { path: 'ui/panel.lua', content: baseLua },
+      { path: 'ui.xml', content: baseUiXml },
+    ]);
+    const resD = previewDeployReloadAdvisory(movedSnap, target, baseEffect, previewLuaRegistrationChange(movedSnap as DeploymentSnapshot, target, []));
+    assert.equal(resD.status, 'classified');
+    if (resD.status === 'classified') {
+      assert.equal(resD.action, 'savegame_load');
+      assert.equal(resD.needsSavegameLoad, true);
+      assert.equal(resD.cueParentRestructures[0]?.cueName, 'Worker');
+      assert.equal(resD.cueParentRestructures[0]?.previousParent, 'ParentA');
+      assert.equal(resD.cueParentRestructures[0]?.nextParent, 'ParentB');
+    }
+
+    // (c)+(d) Combined cue restructure + new ui.xml Lua registration -> savegame_load_then_reloadui
+    const combinedSnap = makeSnap([
+      { path: 'md/qa.xml', content: movedMd },
+      { path: 'ui/panel.lua', content: baseLua },
+      { path: 'ui/new_panel.lua', content: 'DebugError("new")' },
+      { path: 'ui.xml', content: expandedUiXml },
+    ]);
+    const luaRegCD = previewLuaRegistrationChange(combinedSnap as DeploymentSnapshot, target, []);
+    const resCD = previewDeployReloadAdvisory(combinedSnap, target, { ...baseEffect, added: [{ path: 'ui/new_panel.lua', bytes: 17 }] }, luaRegCD);
+    assert.equal(resCD.status, 'classified');
+    if (resCD.status === 'classified') {
+      assert.equal(resCD.action, 'savegame_load_then_reloadui');
+      assert.equal(resCD.needsSavegameLoad, true);
+      assert.equal(resCD.needsExtraReloadUiAfterLoad, true);
+      assert.deepEqual(resCD.commands, ['/reloadui']);
+    }
+
+    // Negative fail-closed: malformed MD XML & mixed loose+packed catalog target
+    const badXmlSnap = makeSnap([{ path: 'md/qa.xml', content: '<mdscript name="qa"><cue name="Unclosed"></mdscript>' }]);
+    const resBadXml = previewDeployReloadAdvisory(badXmlSnap, target, baseEffect, null);
+    assert.equal(resBadXml.status, 'unavailable');
+
+    const catBuild = writeCatDatCatalogs([{ name: 'ui.xml', size: Buffer.byteLength(baseUiXml), content: baseUiXml }], target);
+    assert.ok(catBuild.ok, catBuild.errors.join('\n'));
+    const resMixed = previewDeployReloadAdvisory(luaOnlySnap, target, baseEffect, null);
+    assert.equal(resMixed.status, 'unavailable');
+  } finally {
+    const owned = fs.realpathSync.native(root);
+    assert.equal(path.dirname(owned), parent);
+    assert.equal(owned, root);
+    fs.rmSync(owned, { recursive: true });
+  }
+});
+check('deploy-validation-summary-renders-reload-advisory', () => {
+  const advisory: DeployReloadAdvisory = {
+    status: 'classified',
+    action: 'savegame_load_then_reloadui',
+    commands: ['/reloadui'],
+    needsSavegameLoad: true,
+    needsExtraReloadUiAfterLoad: true,
+    needsFullRestart: false,
+    restartMayBeRequired: true,
+    summary: 'Needs a savegame load + /reloadui after loading (and new ui.xml entries do not start on savegame load alone).',
+    reasons: ['Cue "Worker" moved parent (ParentA -> ParentB) in md/qa.xml; /refreshmd fails with "Cannot change or remove parent cue".'],
+    changedCounts: { md: 1, lua: 1, uiXml: 1, aiScripts: 0, otherRuntime: 0, nonRuntime: 0 },
+    cueParentRestructures: [{ filePath: 'md/qa.xml', cueName: 'Worker', previousParent: 'ParentA', nextParent: 'ParentB' }],
+    addedLuaRegistrations: ['ui/new_panel.lua'],
+  };
+  const classifiedHtml = renderToStaticMarkup(createElement(DeployValidationSummary, {
+    result: { ...fixtures.clean, effect: { reloadAdvisory: advisory } },
+  }));
+  assert.match(classifiedHtml, /data-testid="deploy-reload-advisory"/);
+  assert.match(classifiedHtml, /savegame load \+ \/reloadui/i);
+  assert.match(classifiedHtml, /Cannot change or remove parent cue/);
+
+  const unavailableHtml = renderToStaticMarkup(createElement(DeployValidationSummary, {
+    result: {
+      ...fixtures.proposed,
+      effect: { reloadAdvisory: { status: 'unavailable', detail: 'Mixed loose and packed catalog.' } },
+    },
+  }));
+  assert.match(unavailableHtml, /X4 reload guidance unavailable: Mixed loose and packed catalog\./);
 });
 console.log(JSON.stringify({pass:true,total:checks.length,checks}));

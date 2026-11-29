@@ -101,6 +101,7 @@ export default function DeployValidationSummary({ result }: { result: DeployRevi
   const recorded = review?.status === 'recorded';
   const remembered = review?.warningReviews;
   const registration = result.effect?.luaRegistration;
+  const reloadAdvisory = result.effect?.reloadAdvisory;
   const gaps = result.validation?.evidence?.coverage?.gaps;
   const gapCount = Array.isArray(gaps) ? gaps.length : 0;
   const [coverageOpen, setCoverageOpen] = useState(false);
@@ -144,6 +145,34 @@ export default function DeployValidationSummary({ result }: { result: DeployRevi
       {registration.addedCount > registration.addedPaths.length && <p>Plus {registration.addedCount - registration.addedPaths.length} more.</p>}
     </div>}
     {registration?.status === 'unavailable' && <p data-testid="deploy-lua-registration-notice" className="text-slate-400">{registration.detail}</p>}
+    {reloadAdvisory?.status === 'classified' && (
+      <div
+        data-testid="deploy-reload-advisory"
+        data-action={reloadAdvisory.action}
+        className={
+          reloadAdvisory.action === 'none'
+            ? 'text-slate-300'
+            : reloadAdvisory.needsSavegameLoad || reloadAdvisory.needsFullRestart || reloadAdvisory.needsExtraReloadUiAfterLoad
+              ? 'text-amber-200'
+              : 'text-sky-200'
+        }
+      >
+        <p className="font-medium">X4 reload guidance: {reloadAdvisory.summary}</p>
+        {reloadAdvisory.commands.length > 0 && (
+          <p className="font-mono text-[11px]">Commands: {reloadAdvisory.commands.join(' · ')}</p>
+        )}
+        {reloadAdvisory.reasons.length > 0 && (
+          <ul className="list-disc pl-5 text-slate-300">
+            {reloadAdvisory.reasons.map(reasonLine => <li key={reasonLine}>{reasonLine}</li>)}
+          </ul>
+        )}
+      </div>
+    )}
+    {reloadAdvisory?.status === 'unavailable' && (
+      <p data-testid="deploy-reload-advisory" className="text-slate-400">
+        X4 reload guidance unavailable: {reloadAdvisory.detail}
+      </p>
+    )}
     {result.modId && <div className="text-slate-300">Mod: <code>{result.modId}</code></div>}
     {result.sourceHash && <details className="text-slate-400"><summary className="cursor-pointer">Validated source identity</summary><code className="break-all">{result.sourceHash}</code></details>}
     {!!review?.approvals?.length && <details data-testid="deploy-review-approvals" className="text-slate-300">

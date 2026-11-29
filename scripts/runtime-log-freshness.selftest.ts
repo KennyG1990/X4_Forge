@@ -89,9 +89,12 @@ try {
       reader.read(bootLog, deploy.contentId, createLuaBootLogFold(deploy.contentId, bootFiles),
         undefined, { revision: 'exact', observationOnly: true }).evidence);
     fs.writeFileSync(bootLog, boot('before_observation'));
-    checks.preObservationBootIsUnknown = readBoot().missing === null;
+    checks.preObservationBootIsUnknown = readBoot().missing === null && readBoot().needsReloadUiAfterLoad === false && readBoot().advisory === null;
     fs.appendFileSync(bootLog, boot('after_observation'));
-    checks.completeBootNamesOneMissingMarker = readBoot().missing === 1;
+    const completeBoot = readBoot();
+    checks.completeBootNamesOneMissingMarker = completeBoot.missing === 1
+      && completeBoot.needsReloadUiAfterLoad === true
+      && /needs \/reloadui after the load/i.test(completeBoot.advisory || '');
     const olderBootLog = path.join(root, 'old-lua-boot.log');
     fs.writeFileSync(olderBootLog, boot('old_replacement'));
     reader.invalidate(bootLog, deploy.contentId);
