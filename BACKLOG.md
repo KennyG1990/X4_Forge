@@ -1,3 +1,5 @@
+> **SUPERSEDED AS A CURRENT ENGINEERING ENTRY POINT — 2026-11-28T19:26:13-05:00 (America/Toronto).** This file is retained as historical/reference material. Current workflow: [AGENTS.md](AGENTS.md). Current task state and checkpoints: the owning GitHub issue via [docs/ENGINEERING.md](docs/ENGINEERING.md). Older instructions to maintain duplicate ledgers or use Notion as the engineering authority are superseded by the documentation cutover; all non-documentation workflow and approval requirements remain in force.
+
 # X4 Forge — BACKLOG (open work ONLY)
 
 > Workflow v2 records policy: this file stays SMALL — spec'd / in-progress items with states and owners.

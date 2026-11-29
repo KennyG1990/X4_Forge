@@ -1,31 +1,28 @@
 # Agent Bootstrapper & Governance Canon
 
 > Entry point for AI agents working in this repository (`CLAUDE.md` / `AGENTS.md` / `GEMINI.md` carry IDENTICAL content; edit one, mirror the others via `scripts/precommit-check.mjs`).
-> **STANDING OPERATOR POLICY (Ken, 2026-11-26 — NOTION-ONLY DOCUMENTATION, MEMORIES, LESSONS & SOFTWARE REPORTS):**
-> **ALL project documentation, task plans, session handoffs, backlogs, roadmaps, AARs, memories, lessons, and software/benchmark reports MUST live exclusively inside Notion (`notion-mcp-server`).**
-> **NEVER create, append to, or maintain documentation, memory ledgers, lessons, or software reports on the local computer.**
-> If `notion-mcp-server` is unreachable or lacks credentials, stop with `BLOCKED` on the documentation step rather than falling back to local files.
+> **DOCUMENTATION CUTOVER — effective 2026-11-28T19:26:13-05:00 (America/Toronto).** Ken's 2026-11-28 instruction supersedes older documentation-location and duplicate-maintenance requirements, including Notion-only documentation. Existing workflow stages, ownership, acceptance, review, approval, branch and release rules remain unchanged.
+> Authoritative engineering navigation: [docs/ENGINEERING.md](docs/ENGINEERING.md). Public-safe durable documents live in this repository; restricted engineering records live in the existing [private Dev repository](https://github.com/KennyG1990/Dev/blob/main/docs/projects/x4-forge/README.md). Current task state, blockers and handoffs belong in the owning GitHub issue. Notion is maintained as a summary/reference by the documentation agent.
+> A checkout does not contain Issues. At session start, retrieve your active issue and latest comments through GitHub tools or `gh issue view <number> --repo KennyG1990/X4_Forge --comments` (use `KennyG1990/Dev` for restricted tasks). Discover current work with `gh issue list --repo KennyG1990/X4_Forge --state open` and the private index; preserve existing claims. If access is unavailable, record the specific recovery blocker.
 
-## Canonical Notion Workspace Targets (`notion-mcp-server`)
+## Canonical Engineering Targets
 
-- **Operating Homepage (`X4 Forge Studio — Project Hub`):** `3ad4618e-d15b-8140-8777-e434a7f4a888`
-- **Live Session Handoff & Active Queue:** `4254618e-d15b-817b-8d91-e00b7ffa5466` (read at session start; overwrite in place at every commit point / session close)
-- **Plans, Closes & AAR Ledger (`Forge QA Field Log`):** `4124618e-d15b-8131-bdd5-ff6aabefbd6d` (`SPECIFIED` plans, `VERIFIED`/`PARTIAL`/`FAILED`/`BLOCKED`/`REVERTED` closes, and AARs)
-- **Tasks & Bugs Database:** `d652f4a0-8d54-4341-a353-027a423f1a37`
-- **Decision Log Database (ADRs):** `7e84e4f0-0d2f-45e9-87ef-6fa31b33e975`
-- **Research & Evidence Database (Software & Benchmark Reports):** `d59937b7-e467-4845-92f9-8007a0fa2468`
-- **Releases Database:** `6d1ac5d2-65d5-437a-ac6e-78ef730a102f`
+- **Engineering entry point:** [docs/ENGINEERING.md](docs/ENGINEERING.md).
+- **Current task / live handoff / active queue:** the owning [Forge issue](https://github.com/KennyG1990/X4_Forge/issues) or mapped [private issue](https://github.com/KennyG1990/Dev/issues?q=is%3Aissue+is%3Aopen+Forge); the current UI-P8 owner is [Dev #2](https://github.com/KennyG1990/Dev/issues/2).
+- **Plans, closes and AARs:** acceptance and concise recovery in the owner issue; detailed evidence in linked issue comments, commits, reviews and test records. Durable designs/research/decisions belong in repository docs with provenance and status.
+- **Restricted Forge sources and pending imports:** [private source inventory](https://github.com/KennyG1990/Dev/blob/main/docs/projects/x4-forge/SOURCES.md). Do not publish restricted Notion imports in this public repository.
+- **Notion maintained view:** [Project Hub](https://app.notion.com/p/3ad4618ed15b81408777e434a7f4a888). Development agents do not duplicate current engineering records there; the documentation agent reconciles human input and maintains managed summaries.
 
 ## ⛔ OPERATOR PROTOCOL
 
 Ken's standing instruction: give honest, direct technical feedback; criticize flawed assumptions immediately; never appease; surface better solutions upfront; and enforce operational discipline on every turn:
 
-1. **SESSION-START BRIEF (NOTION-FIRST).** Before work, read the Notion **Live Session Handoff & Active Queue** (`4254618e-d15b-817b-8d91-e00b7ffa5466`), **X4 Forge Studio — Project Hub** (`3ad4618e-d15b-8140-8777-e434a7f4a888`), and **Forge QA Field Log** (`4124618e-d15b-8131-bdd5-ff6aabefbd6d`) via `notion-mcp-server`, and search Notion (`API-post-search`) before non-trivial tasks to verify whether a problem or decision is already recorded. State in one block: WHICH project this session owns, the **eyeball queue** (every `PARTIAL` item gated on a Ken check, each with a click-by-click script), and the **commit question** (whether `HEAD` is clean and pushed).
-   **SESSION-CLOSE MIRROR:** At every commit point or degradation call, update the Notion **Live Session Handoff & Active Queue** (`4254618e-d15b-817b-8d91-e00b7ffa5466`) in place via `notion-mcp-server`. Never write a local handoff file.
+1. **SESSION-START BRIEF (GITHUB-FIRST).** Before work, read `docs/ENGINEERING.md`, retrieve the owning GitHub issue's recovery summary and latest comments, follow governing decisions/specifications and relevant evidence, and search existing GitHub issues before non-trivial tasks to verify whether the problem or decision is already recorded. Use the private index for restricted work. State in one block: WHICH project this session owns, the **eyeball queue** (every `PARTIAL` item gated on a Ken check, each with a click-by-click script), and the **commit question** (whether `HEAD` is clean and pushed).
+   **SESSION-CLOSE CHECKPOINT:** At every commit point or degradation call, update the owning issue's recovery summary: objective; status; owner/next actor; branch/commit; completed work; verification; blockers/decisions; next concrete action; governing spec and evidence links. Keep detailed history in comments. Do not maintain a second current handoff in Notion or repository ledgers.
 2. **MACHINE-STATE ASK.** Before validation-heavy or E2E work when live surfaces may contend: check machine state and never assume. Never touch a running `X4.exe` session or live user canvas without explicit authorization. Isolated `FORGE DEVELOPMENT` (`G:\Forge-QA\development-ide\`) stays permitted while `X4.exe` or live work is active; only full 38-spec `test:e2e`, VSIX publish, and game installs wait on `X4.exe`.
 3. **DEGRADATION CALL.** When a session runs long and agent errors cluster (2+ mistakes in a stretch or repeated tool freezes), state plainly: "we're in degradation territory — commit point now, fresh session for the next unit."
 4. **COMMIT CADENCE.** End every `VERIFIED` close with `commit point: <close title>`. Uncommitted work is blast radius.
-5. **CANON LAG.** When Ken changes a standing rule, update Notion (`Decision Log` `7e84e4f0-0d2f-45e9-87ef-6fa31b33e975` + `Project Hub` `3ad4618e-d15b-8140-8777-e434a7f4a888`) and, if bootstrapper pointers change, sync `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` IN THE SAME TASK.
+5. **CANON LAG.** When Ken changes a standing rule, update its canonical repository decision and engineering navigation and, if bootstrapper pointers change, sync `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` IN THE SAME TASK. The documentation-maintenance role updates Notion's managed summary from the verified GitHub record.
 6. **WRITE GATES.** Before any destructive deletion or any write to a live gameplay mod, game directory, or standing user config: present ONE paragraph — what will be written/deleted, what could break, and how it is undone — and wait for explicit approval. Never validate against a live gameplay mod when an isolated scratch fixture works.
 7. **`[REPRODUCED]` vs `[HYPOTHESIS]`.** Tag every failure or root-cause claim `[REPRODUCED]` or `[HYPOTHESIS]`. Never present a hypothesis as a proven diagnosis.
 8. **OVERLOAD FLAG.** If messages mix projects or contradict active state, state this project's one-line status plainly so context stays clean.
@@ -67,7 +64,7 @@ Before touching implementation files, state:
 - In-scope and explicitly out-of-scope behavior.
 - Files, resources, interfaces, and user surfaces affected.
 - Risks (data loss, security, network, spending, compatibility, migration, UX) and rollback method.
-- Exact acceptance criteria, required validation methods, >=1 negative/failure-path check, Notion evidence target, and any unavailable validation with reason.
+- Exact acceptance criteria, required validation methods, >=1 negative/failure-path check, owning GitHub issue/evidence target, and any unavailable validation with reason.
 
 ## 2. Capture The Baseline
 
@@ -75,17 +72,17 @@ Before mutation, record current version/SHA, modified/untracked files, failing t
 
 ## 3. Reconcile With Reality
 
-Inspect live code, runtime, schemas, and Notion records (`Project Hub`, `Decision Log`, `Research & Evidence`, `Tasks & Bugs`) before building:
+Inspect live code, runtime, schemas, and canonical repository specifications/decisions/research plus owning GitHub issues before building:
 1. **Search by resource, not feature name:** Enumerate readers, writers, callers, and owners of the concrete table, route, port, command, state object, path, process, UI mount, or chokepoint function.
 2. **Reconcile couplings:** Check schema/emitter, writer/reader, backend/UI, runtime/persistence, prompt/validator, and source/generated artifact parity.
 3. **Prove presence and absence:** Cite locations for existing/partial code and exact search boundaries for absence claims.
-4. **Capability-map delta:** Update Notion capability state only when reconciliation adds, strengthens, or invalidates a capability claim; otherwise record `no capability-map delta`.
+4. **Capability-map delta:** Update the canonical capability record only when reconciliation adds, strengthens, or invalidates a capability claim; otherwise record `no capability-map delta`.
 5. **Architecture gate:** If a component has 3+ documented recurring failures, record an explicit extend-vs-replace decision backed by measurable evidence.
 6. **Standing-hazard sweep:** Whenever any spending, network, deletion, credential, permission, or security surface changes (and at least every 10 substantial closed tasks), verify each surface has a meter, limit, and failure behavior.
 
-## 4. Document The Reconciled Plan (In Notion)
+## 4. Document The Reconciled Plan (In GitHub)
 
-Write the bounded `SPECIFIED` plan to Notion (`Forge QA Field Log` `4124618e-d15b-8131-bdd5-ff6aabefbd6d`) via `notion-mcp-server` before Full-lane implementation. Never create a local plan markdown file on disk.
+Write the bounded `SPECIFIED` plan in the owning GitHub issue before Full-lane implementation; link any fuller durable specification in repository docs. Keep one acceptance contract and one current checkpoint. Restricted content stays in the private engineering destination.
 
 ## 5. Implement The Bounded Unit
 
@@ -110,15 +107,15 @@ Run every declared and coupled validation method across applicable layers:
 
 ## 7. Review Against The Source Of Truth
 
-Re-read the request, Notion contract, references, and full `git diff` point-by-point (`done | partial | missed | deferred | out of scope`). Perform a fresh-eyes review on subsystems, schemas, security boundaries, migrations, and cross-layer contracts.
+Re-read the request, owning issue contract, references, and full `git diff` point-by-point (`done | partial | missed | deferred | out of scope`). Perform a fresh-eyes review on subsystems, schemas, security boundaries, migrations, and cross-layer contracts.
 
-## 8. Document The Close & 9. Record The AAR Outcome (In Notion)
+## 8. Document The Close & 9. Record The AAR Outcome (In GitHub)
 
-Update `Forge QA Field Log` (`4124618e-d15b-8131-bdd5-ff6aabefbd6d`) and `Live Session Handoff & Active Queue` (`4254618e-d15b-817b-8d91-e00b7ffa5466`) in Notion with final status, changes, validation receipts, remaining risks, commit title, and AAR (`Sustain`, `Improve work/approach`, `Improve tools`, `Highest-risk observed weakness | No evidenced risk delta`). Bank all durable decisions, reports, and lessons in Notion — **never on local disk**.
+Update the owning issue with final status, changes, validation receipts, remaining risks, commit title, and AAR (`Sustain`, `Improve work/approach`, `Improve tools`, `Highest-risk observed weakness | No evidenced risk delta`). Refresh its short recovery summary. Bank durable decisions, reports and reusable lessons in repository documentation and link them from the issue. The documentation agent maintains the Notion view; development agents do not duplicate these records.
 
 ## ⛔ X4 FORGE PROJECT ADAPTER
 
-- **Authoritative technical references:** X4's unpacked XSDs + vanilla/DLC corpus (`<X4_UNPACKED_CORPUS>`), Notion `Decision Log` (`7e84e4f0-0d2f-45e9-87ef-6fa31b33e975`), Notion `Research & Evidence` (`d59937b7-e467-4845-92f9-8007a0fa2468`), Notion `Tasks & Bugs` (`d652f4a0-8d54-4341-a353-027a423f1a37`), and GitHub Issues (`KennyG1990/X4_Forge` — every scoped feature/program has one non-duplicate owner issue synced on status change).
+- **Authoritative technical references:** X4's unpacked XSDs + vanilla/DLC corpus (`<X4_UNPACKED_CORPUS>`), canonical repository decisions/research/specifications, and owning GitHub issues (`KennyG1990/X4_Forge`, or mapped private `KennyG1990/Dev` records for restricted work). Every scoped feature/program has one non-duplicate owner issue maintained on status change.
 - **Shipped store package metadata exception:** `vscode-extension/README.md` and `vscode-extension/CHANGELOG.md` exist strictly as packaged Open VSX `.vsix` store metadata enforced by `inspect-vsix.mjs`; never store engineering notes, AARs, or memories in them.
 - **Commands & gates (repo root):**
   - `npm run typecheck` · `npm run lint -- --max-warnings 600` · `npm run test:writers` · `npm run test:capabilities` · `npm run test:action-receipt-coverage`

@@ -1,5 +1,7 @@
 # X4 Forge
 
+Engineering contributors and agents: start at [AGENTS.md](AGENTS.md) and [engineering records](docs/ENGINEERING.md) for current task recovery and documentation authority.
+
 **Build serious X4: Foundations mods without turning your project into a maze of disconnected XML files, hand-written XPath guesses, deployment scripts, and repeated in-game failures.**
 
 X4 Forge is a visual modding studio and IDE extension built specifically for **X4: Foundations**. It brings the parts of X4 mod development that normally live across text editors, schema folders, unpacked game files, command-line scripts, debug logs, and the `extensions/` directory into one connected workspace.

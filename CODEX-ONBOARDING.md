@@ -1,3 +1,5 @@
+> **SUPERSEDED AS A CURRENT ENGINEERING ENTRY POINT — 2026-11-28T19:26:13-05:00 (America/Toronto).** This file is retained as historical/reference material. Current workflow: [AGENTS.md](AGENTS.md). Current task state and checkpoints: the owning GitHub issue via [docs/ENGINEERING.md](docs/ENGINEERING.md). Older instructions to maintain duplicate ledgers or use Notion as the engineering authority are superseded by the documentation cutover; all non-documentation workflow and approval requirements remain in force.
+
 # X4 Forge — Onboarding Handoff for Codex
 
 > **Audience:** an AI coding agent (Codex) with **zero prior knowledge of this project**. You know general
