@@ -102,6 +102,7 @@ export default function DeployValidationSummary({ result }: { result: DeployRevi
   const remembered = review?.warningReviews;
   const registration = result.effect?.luaRegistration;
   const reloadAdvisory = result.effect?.reloadAdvisory;
+  const gameReload = result.gameReload;
   const gaps = result.validation?.evidence?.coverage?.gaps;
   const gapCount = Array.isArray(gaps) ? gaps.length : 0;
   const [coverageOpen, setCoverageOpen] = useState(false);
@@ -172,6 +173,66 @@ export default function DeployValidationSummary({ result }: { result: DeployRevi
       <p data-testid="deploy-reload-advisory" className="text-slate-400">
         X4 reload guidance unavailable: {reloadAdvisory.detail}
       </p>
+    )}
+    {gameReload && (
+      <div
+        data-testid="deploy-game-reload"
+        data-status={gameReload.status}
+        data-loaded={String(gameReload.loaded)}
+        className={`rounded border px-2 py-1.5 space-y-1 ${
+          gameReload.loaded
+            ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+            : ['reload-failed', 'runtime-error', 'start-check-failed'].includes(gameReload.status)
+              ? 'border-red-500/40 bg-red-950/30 text-red-200'
+              : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
+        }`}
+      >
+        <div className="font-medium">
+          Game reload ({gameReload.status}): {gameReload.detail}
+        </div>
+        {gameReload.commands.length > 0 && (
+          <ul className="list-disc pl-5 font-mono text-[11px] text-slate-200">
+            {gameReload.commands.map(cmd => (
+              <li key={`${cmd.requestId}:${cmd.command}`}>
+                /{cmd.command}: {cmd.status}
+                {cmd.boot ? ` (boot ${cmd.boot})` : ''}
+              </li>
+            ))}
+          </ul>
+        )}
+        {gameReload.markerCheck.expected && (
+          <div className="text-[11px] text-slate-300">
+            Build marker <code>{gameReload.markerCheck.expected}</code>: {gameReload.markerCheck.status}
+            {gameReload.markerCheck.matchedAtByte !== null ? ` @ byte ${gameReload.markerCheck.matchedAtByte}` : ''}
+          </div>
+        )}
+        {gameReload.startCheck.configured && (
+          <div className="text-[11px] text-slate-300 space-y-0.5">
+            <div>
+              Lua start check ({gameReload.startCheck.status}): {gameReload.startCheck.observed}/{gameReload.startCheck.tracked} tracked file(s) started
+            </div>
+            {gameReload.startCheck.advisory && (
+              <div className="text-amber-200">{gameReload.startCheck.advisory}</div>
+            )}
+            {gameReload.startCheck.files.some(f => f.state !== 'observed') && (
+              <ul className="list-disc pl-5">
+                {gameReload.startCheck.files
+                  .filter(f => f.state !== 'observed')
+                  .map(f => (
+                    <li key={f.path}>
+                      <code>{f.path}</code>: {f.state}
+                    </li>
+                  ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {gameReload.boundTo.artifactHash && (
+          <div className="text-[10px] text-slate-400">
+            Bound artifact: <code>{gameReload.boundTo.artifactHash.slice(0, 12)}</code>
+          </div>
+        )}
+      </div>
     )}
     {result.modId && <div className="text-slate-300">Mod: <code>{result.modId}</code></div>}
     {result.sourceHash && <details className="text-slate-400"><summary className="cursor-pointer">Validated source identity</summary><code className="break-all">{result.sourceHash}</code></details>}

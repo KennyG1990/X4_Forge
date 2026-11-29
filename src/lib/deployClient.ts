@@ -1,4 +1,5 @@
 import type { DeployReloadAdvisory } from './deployReloadAdvisory';
+import type { DeployGameReloadResult } from './deployGameReload';
 import type { ValidationCoverageGap } from './validationEvidence';
 
 export function bindDeployPreview(body: Record<string, unknown>, preview: Record<string, unknown>) {
@@ -55,6 +56,7 @@ export interface DeployReviewData {
       | { status: 'unavailable'; detail: string };
     reloadAdvisory?: DeployReloadAdvisory;
   };
+  gameReload?: DeployGameReloadResult;
   validation?: {
     evidence?: { coverage?: { gaps?: ValidationCoverageGap[] } };
     outcome?: string;

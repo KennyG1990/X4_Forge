@@ -4894,6 +4894,55 @@ async function main() {
         applyStatus: compactApply?.status, hasWorkspace: 'workspace' in (compactApply?.json || {}),
         summary: compactApply?.json?.workspaceSummary,
       }));
+
+    // #143 Phase 2: optional reloadGame parameter validation, dry-run preview, and honest non-false-success reporting when X4 is absent
+    const reloadInvalidMode = await reuseReq('/api/agent/deploy-verify', {
+      root: 'workspace', path: 'preview_reuse_mod', dryRun: true, reloadGame: 'bogus',
+    });
+    const reloadOrphanMarker = await reuseReq('/api/agent/deploy-verify', {
+      root: 'workspace', path: 'preview_reuse_mod', dryRun: true, reloadMarker: 'ONLY_MARKER',
+    });
+    const reloadBadTimeout = await reuseReq('/api/agent/deploy-verify', {
+      root: 'workspace', path: 'preview_reuse_mod', dryRun: true, reloadGame: 'auto', reloadTimeoutMs: 50,
+    });
+    const reloadDryPreview = await reuseReq('/api/agent/deploy-verify', {
+      root: 'workspace', path: 'preview_reuse_mod', dryRun: true, detail: 'compact', reloadGame: 'auto', reloadMarker: 'TEST_MARKER',
+    });
+    fs.appendFileSync(path.join(reuseMod, 'md', 'preview_reuse_mod.xml'), '\n<!-- route test touch -->\n');
+    const reloadApplyPreview = await reuseReq('/api/agent/deploy-verify', {
+      root: 'workspace', path: 'preview_reuse_mod', dryRun: true, detail: 'compact', reloadGame: 'auto',
+    });
+    const reloadApply = reloadApplyPreview.json?.ok ? await reuseReq('/api/agent/deploy-verify', {
+      root: 'workspace', path: 'preview_reuse_mod', dryRun: false, detail: 'compact',
+      reloadGame: 'auto', reloadMarker: 'MISSING_LIVE_MARKER', reloadTimeoutMs: 250,
+      ...deployIdentity(reloadApplyPreview.json || {}),
+      expectedTargetFingerprint: reloadApplyPreview.json?.targetFingerprint,
+    }, { operationId: 'forge_op_' + crypto.randomBytes(16).toString('hex') }) : null;
+    ok('deploy_game_reload_validates_inputs_and_never_falsely_reports_loaded',
+      reloadInvalidMode.status === 400 && reloadInvalidMode.json?.code === 'DEPLOY_INPUT_INVALID'
+      && reloadOrphanMarker.status === 400 && reloadOrphanMarker.json?.code === 'DEPLOY_INPUT_INVALID'
+      && reloadBadTimeout.status === 400 && reloadBadTimeout.json?.code === 'DEPLOY_INPUT_INVALID'
+      && reloadDryPreview.status === 200
+      && reloadDryPreview.json?.gameReload?.requestedMode === 'auto'
+      && reloadDryPreview.json?.gameReload?.loaded === false
+      && reloadDryPreview.json?.gameReload?.markerCheck?.expected === 'TEST_MARKER'
+      && compactApply?.json?.gameReload === undefined
+      && reloadApply?.status === 200
+      && reloadApply?.json?.ok === true
+      && reloadApply?.json?.bytesConfirmed === true
+      && reloadApply?.json?.gameReload?.requestedMode === 'auto'
+      && reloadApply?.json?.gameReload?.loaded === false
+      && ['not-loaded', 'runtime-control-disabled'].includes(reloadApply?.json?.gameReload?.status)
+      && reloadApply?.json?.gameReload?.boundTo?.artifactHash === reloadApply?.json?.artifactHash
+      && Array.isArray(reloadApply?.json?.checklist)
+      && reloadApply.json.checklist.some(item => item.id === 'game-reload' && item.status === 'warn'),
+      JSON.stringify({
+        invalid: reloadInvalidMode.status,
+        orphan: reloadOrphanMarker.status,
+        timeout: reloadBadTimeout.status,
+        dryGameReload: reloadDryPreview.json?.gameReload,
+        applyGameReload: reloadApply?.json?.gameReload,
+      }));
   } finally {
     fs.rmSync(reuseMod, { recursive: true, force: true });
     fs.rmSync(reuseTarget, { recursive: true, force: true });

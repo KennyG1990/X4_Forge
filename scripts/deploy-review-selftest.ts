@@ -328,4 +328,103 @@ check('deploy-validation-summary-renders-reload-advisory', () => {
   }));
   assert.match(unavailableHtml, /X4 reload guidance unavailable: Mixed loose and packed catalog\./);
 });
+check('deploy-validation-summary-renders-game-reload-outcome', () => {
+  const loadedHtml = renderToStaticMarkup(createElement(DeployValidationSummary, {
+    result: {
+      ...fixtures.clean,
+      gameReload: {
+        requestedMode: 'auto',
+        status: 'loaded',
+        loaded: true,
+        runtimeControlEnabled: true,
+        helperAvailable: true,
+        plannedCommands: ['reloadui'],
+        unsupportedCommands: [],
+        needsSavegameLoad: false,
+        needsExtraReloadUiAfterLoad: false,
+        needsFullRestart: false,
+        commands: [{ command: 'reloadui', requestId: 'a'.repeat(32), status: 'invocation-observed', boot: 'b1', detail: 'Ack' }],
+        markerCheck: { required: true, status: 'matched', expected: 'BUILD_1', matchedLine: 'BUILD_1', matchedAtByte: 42 },
+        startCheck: {
+          configured: true,
+          status: 'complete',
+          run: 'r1',
+          registered: 2,
+          tracked: 2,
+          observed: 2,
+          missing: 0,
+          needsReloadUiAfterLoad: false,
+          advisory: null,
+          files: [{ path: 'ui/a.lua', state: 'observed' }, { path: 'ui/b.lua', state: 'observed' }],
+        },
+        runtimeErrors: { count: 0, samples: [] },
+        boundTo: {
+          modId: 'qa_mod',
+          contentId: 'qa_mod',
+          sourceHash: 'c'.repeat(64),
+          artifactHash: 'd'.repeat(64),
+          bindingHash: 'e'.repeat(64),
+          deployedFingerprint: 'f'.repeat(64),
+          deployReceiptId: null,
+          deployedAt: '2026-11-28T00:00:00.000Z',
+          logFenceByte: 40,
+        },
+        detail: 'Executed /reloadui; build marker matched; start check 2/2 files observed; 0 post-deploy runtime errors.',
+      },
+    },
+  }));
+  assert.match(loadedHtml, /data-testid="deploy-game-reload"/);
+  assert.match(loadedHtml, /data-status="loaded"/);
+  assert.match(loadedHtml, /data-loaded="true"/);
+  assert.match(loadedHtml, /BUILD_1/);
+  assert.match(loadedHtml, /2\/2 tracked file\(s\) started/);
+
+  const partialHtml = renderToStaticMarkup(createElement(DeployValidationSummary, {
+    result: {
+      ...fixtures.clean,
+      gameReload: {
+        requestedMode: 'auto',
+        status: 'partial-boot',
+        loaded: false,
+        runtimeControlEnabled: true,
+        helperAvailable: true,
+        plannedCommands: ['reloadui'],
+        unsupportedCommands: [],
+        needsSavegameLoad: false,
+        needsExtraReloadUiAfterLoad: true,
+        needsFullRestart: false,
+        commands: [{ command: 'reloadui', requestId: 'b'.repeat(32), status: 'invocation-observed', detail: 'Ack' }],
+        markerCheck: { required: false, status: 'not-configured', expected: null, matchedLine: null, matchedAtByte: null },
+        startCheck: {
+          configured: true,
+          status: 'partial-boot',
+          run: 'r2',
+          registered: 2,
+          tracked: 2,
+          observed: 1,
+          missing: 1,
+          needsReloadUiAfterLoad: true,
+          advisory: '1 of 2 registered Lua file(s) did not start — needs /reloadui after the load.',
+          files: [{ path: 'ui/a.lua', state: 'observed' }, { path: 'ui/new.lua', state: 'missing' }],
+        },
+        runtimeErrors: { count: 0, samples: [] },
+        boundTo: {
+          modId: 'qa_mod',
+          contentId: 'qa_mod',
+          sourceHash: null,
+          artifactHash: null,
+          bindingHash: null,
+          deployedFingerprint: null,
+          deployReceiptId: null,
+          deployedAt: null,
+          logFenceByte: null,
+        },
+        detail: '1 of 2 registered Lua file(s) did not start — needs /reloadui after the load.',
+      },
+    },
+  }));
+  assert.match(partialHtml, /data-status="partial-boot"/);
+  assert.match(partialHtml, /data-loaded="false"/);
+  assert.match(partialHtml, /ui\/new\.lua/);
+});
 console.log(JSON.stringify({pass:true,total:checks.length,checks}));

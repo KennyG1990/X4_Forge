@@ -18,6 +18,9 @@ function refuse(code: string, message: string, status = 409): never { throw Obje
 /** Private prototype: fixed file outbox, no network, shell, game filesystem or keyboard writes. */
 export class RuntimeControl {
   constructor(readonly root: string, private receipts: ActionReceiptStore, private enabled: boolean, private now = Date.now) {}
+  get isEnabled(): boolean {
+    return this.enabled;
+  }
   channel(workspaceId: string) {
     if (!/^ws_[A-Za-z0-9_-]{1,120}$/.test(workspaceId)) refuse('RUNTIME_IDENTITY_INVALID', 'Invalid workspace identity.', 400);
     return path.join(this.root, workspaceId);
@@ -105,7 +108,22 @@ export class RuntimeControl {
       if (pending.requestHash !== hash([b,principal.id])) refuse('RUNTIME_REPLAY_CONFLICT', 'Request ID belongs to different command or actor facts.');
       return this.status(subject);
     }
-    if (pending && pending.expires >= seconds) refuse('RUNTIME_RELOAD_BUSY', 'A reload is pending or cooling down; no second command queued.');
+    const events = subject.payload.lifecycle?.events || [];
+    const pendingAck = pending
+      && pending.workspaceId === subject.workspaceId
+      && pending.modId === subject.modId
+      ? [...events].reverse().find(e =>
+        e.segmentId === pending.sessionId
+        && e.requestId === pending.requestId
+        && e.boot === pending.boot
+        && e.command === pending.command
+        && e.ts && e.ts >= pending.queuedAt && e.ts <= pending.expires
+        && ['reload-invoked', 'reload-failed'].includes(e.event))
+      : undefined;
+    const pendingAlreadyInvoked = pendingAck?.event === 'reload-invoked';
+    if (pending && pending.expires >= seconds && !pendingAlreadyInvoked) {
+      refuse('RUNTIME_RELOAD_BUSY', 'A reload is pending or cooling down; no second command queued.');
+    }
     const channel = this.channel(subject.workspaceId);
     this.safeDirectory(channel);
     const queue = path.join(channel,'request.txt');

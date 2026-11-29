@@ -178,6 +178,15 @@ import { performance as nativeBrokerClock } from 'node:perf_hooks';
 import { captureDeploymentSnapshot, computeDeployCandidateIdentity, DeploymentSnapshotRootError, DeploymentSnapshotStorageError, type DeploymentSnapshot } from './src/server/deploymentSnapshot';
 import { previewLuaRegistrationChange } from './src/server/deployLuaRegistration';
 import { previewDeployReloadAdvisory } from './src/server/deployReloadComparison';
+import {
+  emptyStartCheck,
+  parseDeployGameReloadInput,
+  type DeployGameReloadResult,
+} from './src/lib/deployGameReload';
+import {
+  executeDeployGameReload,
+  previewDeployGameReload,
+} from './src/server/deployGameReload';
 import { PROJECT_CHECKS_MAX_BYTES, PROJECT_CHECKS_PATH } from './src/server/projectCheckProposal';
 import { projectCheckApprovalCoordinationKey } from './src/server/projectCheckApproval';
 import { loadNativeProjectCheckAuthority, openNativeProjectCheckOwnerAuthority, openNativeProjectCheckProof, openNativeProjectCheckStaging,
@@ -10597,7 +10606,7 @@ app.get("/api/agent/runtime-debugger", (req, res) => handleAddressedRuntimeDebug
 app.get("/api/agent/debug-watcher/brief", (req, res) => handleAddressedRuntimeDebugger(req, res, true));
 
 const runtimeControl = new RuntimeControl(dataPath('runtime-control'), actionReceiptStore,
-  ['dev-build', 'runtime-loop-test'].includes(process.env.X4_FORGE_MODE || ''));
+  ['dev-build', 'runtime-loop-test'].includes(process.env.X4_FORGE_MODE || '') || process.env.X4_FORGE_RUNTIME_CONTROL === '1');
 function handleRuntimeControl(req: express.Request, res: express.Response, action: 'status' | 'preview' | 'reload') {
   try {
     const record = resolveWorkspaceAuthority(req, res, true);
@@ -22956,9 +22965,9 @@ function openDeploymentProjectCheckStaging(input: {
   } catch { throw refuse(); }
 }
 
-function deployVerifyHandler(req: express.Request, res: express.Response, lease?: ProjectCheckSourceLease) {
+async function deployVerifyHandler(req: express.Request, res: express.Response, lease?: ProjectCheckSourceLease) {
   type TimingStage = 'setup' | 'import' | 'compile' | 'snapshot' | 'validate' | 'sourceRecheck'
-    | 'prepare' | 'write' | 'verify' | 'doctor' | 'finalize' | 'recovery';
+    | 'prepare' | 'write' | 'verify' | 'doctor' | 'finalize' | 'gameReload' | 'recovery';
   const startedAt = performance.now();
   const stagesMs: Partial<Record<TimingStage, number>> = {};
   const validationStagesMs: Partial<Record<'readiness' | 'project' | 'effect', number>> = {};
@@ -22998,7 +23007,10 @@ function deployVerifyHandler(req: express.Request, res: express.Response, lease?
   let snapshot: DeploymentSnapshot | undefined;
   let projectCheckStaging: Readonly<ProjectCheckStageContext> | undefined;
   let nativeCheckProof: ReturnType<typeof openNativeProjectCheckProof> | undefined;
+  let scratchRetired = false;
   const retireDeployRequestScratch = () => {
+    if (scratchRetired) return;
+    scratchRetired = true;
     try { nativeCheckProof?.dispose(); } catch (error) { console.warn('Project check proof cleanup failed', error); }
     try { snapshot?.dispose(); } catch (error) { console.warn('Deployment snapshot cleanup failed', error); }
   };
@@ -23081,7 +23093,8 @@ function deployVerifyHandler(req: express.Request, res: express.Response, lease?
     const body = req.body;
     const allowed = new Set(['path', 'root', 'workspace', 'dryRun', 'detail', 'deployFormat', 'autoReimport', 'allowStaleOverwrite',
       'expectedModId', 'expectedSourceHash', 'expectedArtifactHash', 'expectedBindingHash', 'expectedTargetFingerprint',
-      'projectCheckSuiteReceiptId', 'expectedProjectCheckSuiteReceiptHash', 'acceptances', 'inspectDeployOperationId']);
+      'projectCheckSuiteReceiptId', 'expectedProjectCheckSuiteReceiptHash', 'acceptances', 'inspectDeployOperationId',
+      'reloadGame', 'reloadMarker', 'reloadTimeoutMs']);
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !allowed.has(k))
       || (body.detail !== undefined && body.detail !== 'compact' && body.detail !== 'full')
       || (body.workspace !== undefined && (!body.workspace || typeof body.workspace !== 'object' || Array.isArray(body.workspace)))
@@ -23098,6 +23111,15 @@ function deployVerifyHandler(req: express.Request, res: express.Response, lease?
         || !/^[a-f0-9]{64}$/.test(body.expectedProjectCheckSuiteReceiptHash) || body.projectCheckSuiteReceiptId === undefined))
       || ['dryRun', 'autoReimport', 'allowStaleOverwrite'].some(k => body[k] !== undefined && typeof body[k] !== 'boolean')) {
       return res.status(400).json(failWith('config', { code: 'DEPLOY_INPUT_INVALID', error: 'Unknown or malformed deployment fields.' }));
+    }
+    const parsedReloadInput = parseDeployGameReloadInput(body as Record<string, unknown>);
+    if (parsedReloadInput.ok === false) {
+      return res.status(400).json(failWith('config', { code: 'DEPLOY_INPUT_INVALID', error: parsedReloadInput.error }));
+    }
+    const reloadConfig = parsedReloadInput.config;
+    if (reloadConfig && !decoratedReq(req).__workspaceRecord) {
+      resolveWorkspaceAuthority(req, res, false);
+      if (res.headersSent) return;
     }
     const detailMode: 'compact' | 'full' = body.detail === 'compact' ? 'compact' : 'full';
     const principal = deploymentPrincipal(req);
@@ -23954,6 +23976,40 @@ function deployVerifyHandler(req: express.Request, res: express.Response, lease?
         } catch { /* Comparison is optional and an unverifiable record supplies no evidence. */ }
         previousOperation = { operationId, ...compareDeployPreviewTarget(prior, decision.binding.targetHash, targetFingerprint) };
       }
+      let previewGameReload: DeployGameReloadResult | undefined;
+      if (reloadConfig) {
+        const dryRunRecord = decoratedReq(req).__workspaceRecord;
+        let dryRunHelper = false;
+        if (dryRunRecord) {
+          try {
+            const briefPayload = buildAddressedDebugWatcherBrief(dryRunRecord, [], false) as RuntimeDebuggerAdapterResult['payload'];
+            dryRunHelper = runtimeControl.status({
+              workspaceId: dryRunRecord.workspaceId,
+              head: dryRunRecord.head,
+              modId,
+              payload: briefPayload,
+            }).helperAvailable;
+          } catch { /* helper probe is non-fatal during preview */ }
+        }
+        previewGameReload = previewDeployGameReload({
+          config: reloadConfig,
+          advisory: reloadAdvisory,
+          boundTo: {
+            modId,
+            contentId: manifestId,
+            sourceHash: typeof responseIdentity.sourceHash === 'string' ? responseIdentity.sourceHash : null,
+            artifactHash,
+            bindingHash: typeof responseIdentity.bindingHash === 'string' ? responseIdentity.bindingHash : null,
+            deployedFingerprint: null,
+            deployReceiptId: null,
+            deployedAt: null,
+            logFenceByte: null,
+          },
+          hasWorkspace: Boolean(dryRunRecord),
+          runtimeControlEnabled: runtimeControl.isEnabled,
+          helperAvailable: dryRunHelper,
+        });
+      }
       return res.json({
         ok: true,
         dryRun: true,
@@ -23965,6 +24021,7 @@ function deployVerifyHandler(req: express.Request, res: express.Response, lease?
         targetRoot,
         deployFormat: { mode: deployFormat },
         effect,
+        ...(previewGameReload ? { gameReload: previewGameReload } : {}),
         checklist,
         validationDelta,
         baselinePromotion: { recorded: false, reason: 'Dry-run deploys never change the last-green baseline.' },
@@ -24300,6 +24357,101 @@ function deployVerifyHandler(req: express.Request, res: express.Response, lease?
         ? `Recorded ${baselinePromotion.contentHash.slice(0, 12)} after every deploy gate passed.`
         : 'reason' in baselinePromotion ? baselinePromotion.reason : 'Validation baseline was not recorded.',
     );
+    let gameReload: DeployGameReloadResult | undefined;
+    if (ok && reloadConfig) {
+      startStage('gameReload');
+      retireDeployRequestScratch();
+      const reloadRecord = decoratedReq(req).__workspaceRecord;
+      const boundary = successfulDeploy ? gameLogDeployBoundaries.get(successfulDeploy) : undefined;
+      const boundTo = {
+        modId,
+        contentId: manifestId,
+        sourceHash: typeof responseIdentity.sourceHash === 'string' ? responseIdentity.sourceHash : null,
+        artifactHash,
+        bindingHash: typeof responseIdentity.bindingHash === 'string' ? responseIdentity.bindingHash : null,
+        deployedFingerprint: deployedFingerprint || null,
+        deployReceiptId: deployReceipt?.id || null,
+        deployedAt: successfulDeploy?.deployedAt || null,
+        logFenceByte: boundary?.offset ?? null,
+      };
+      const resolveLogPath = () => {
+        if (boundary?.logPath && fs.existsSync(boundary.logPath) && fs.statSync(boundary.logPath).isFile()) {
+          return boundary.logPath;
+        }
+        const preferred = runtimeDebuggerRoots.x4LogPath;
+        if (preferred && fs.existsSync(preferred) && fs.statSync(preferred).isFile()) return preferred;
+        return findDebugLogCandidates().find(c => fs.existsSync(c) && fs.statSync(c).isFile()) ?? '';
+      };
+      try {
+        if (reloadRecord) {
+          gameReload = await executeDeployGameReload({
+            config: reloadConfig,
+            advisory: reloadAdvisory,
+            boundTo,
+            workspaceId: reloadRecord.workspaceId,
+            workspaceHead: reloadRecord.head,
+            runtimeControlEnabled: runtimeControl.isEnabled,
+            getSelectedLogPath: resolveLogPath,
+            readBrief: () => buildAddressedDebugWatcherBrief(reloadRecord, [], false, true),
+            getControlStatus: subject => runtimeControl.status(subject),
+            requestReload: (subject, input, actorPrincipal) => runtimeControl.request(subject, input, actorPrincipal),
+            principal,
+            isAborted: () => req.aborted || res.destroyed || res.writableEnded || (req as DeadlineAwareRequest).__forgeResponseDeadlineExceeded === true,
+          });
+        } else {
+          gameReload = await executeDeployGameReload({
+            config: reloadConfig,
+            advisory: reloadAdvisory,
+            boundTo,
+            workspaceId: null,
+            workspaceHead: null,
+            runtimeControlEnabled: runtimeControl.isEnabled,
+            getSelectedLogPath: resolveLogPath,
+            readBrief: () => { throw new Error('Workspace not addressed.'); },
+            getControlStatus: () => ({ enabled: runtimeControl.isEnabled, helperAvailable: false, request: null }),
+            requestReload: () => { throw new Error('Workspace not addressed.'); },
+            principal,
+          });
+        }
+      } catch (reloadError) {
+        gameReload = {
+          requestedMode: reloadConfig.mode,
+          status: 'not-loaded',
+          loaded: false,
+          runtimeControlEnabled: runtimeControl.isEnabled,
+          helperAvailable: false,
+          plannedCommands: [],
+          unsupportedCommands: [],
+          needsSavegameLoad: reloadAdvisory.status === 'classified' ? reloadAdvisory.needsSavegameLoad : false,
+          needsExtraReloadUiAfterLoad: reloadAdvisory.status === 'classified' ? reloadAdvisory.needsExtraReloadUiAfterLoad : false,
+          needsFullRestart: reloadAdvisory.status === 'classified' ? reloadAdvisory.needsFullRestart : false,
+          commands: [],
+          markerCheck: {
+            required: reloadConfig.marker !== null,
+            status: reloadConfig.marker !== null ? 'missing' : 'not-configured',
+            expected: reloadConfig.marker,
+            matchedLine: null,
+            matchedAtByte: null,
+          },
+          startCheck: emptyStartCheck(),
+          runtimeErrors: { count: 0, samples: [] },
+          boundTo,
+          detail: `Post-deploy game reload check could not be completed: ${errorMessage(reloadError)}`,
+        };
+      }
+      if ((req as DeadlineAwareRequest).__forgeResponseDeadlineExceeded || res.writableEnded || res.destroyed) {
+        return;
+      }
+      check(
+        'game-reload',
+        'Running game reload & verification',
+        gameReload.loaded ? 'pass'
+          : ['reload-failed', 'runtime-error', 'start-check-failed'].includes(gameReload.status) ? 'fail'
+          : 'warn',
+        gameReload.detail,
+      );
+      startStage('finalize');
+    }
     const replyStatus = rollbackReceiptUnconfirmed ? 507 : 200;
     const replyBody = {
       ok, success: ok, stage: rollbackReceiptUnconfirmed ? 'deploy' : 'done',
@@ -24323,6 +24475,7 @@ function deployVerifyHandler(req: express.Request, res: express.Response, lease?
       } : { workspace: ws }),
       ...(successfulDeploy ? { lastDeploy: successfulDeploy, deployedFingerprint } : {}),
       ...(ok ? { effect, ...(effectReport ? { effectReport } : {}) } : {}),
+      ...(gameReload ? { gameReload } : {}),
       ...(deploymentRecovery ? { recovery: {
         id: deploymentRecovery.id,
         kind: deploymentRecovery.kind,
