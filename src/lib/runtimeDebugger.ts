@@ -12,6 +12,7 @@ import { workspaceSourceFiles } from '../types';
 import type { MDNode, ModWorkspace } from '../types';
 import { normPath, parseXmlLenient, walkElements } from './xmlLite';
 import { isX4FileSignatureNotice } from './logTelemetry';
+import { isAiScriptWitnessLogLine } from './aiScriptWitness';
 
 export type RuntimeAttributionDisposition =
   | 'confirmed_active'
@@ -834,6 +835,7 @@ function isAuthoredTaggedPayload(payload: string): boolean {
 
 /** A tagged status can quote a fault while reporting ordinary mod activity. */
 export function isAuthoredRuntimeDiagnostic(line: string): boolean {
+  if (isAiScriptWitnessLogLine(line)) return true;
   const payload = taggedRuntimePayload(line);
   if (!payload) return false;
   const source = positionedTaggedLuaSource(payload);
@@ -1021,7 +1023,7 @@ function isContinuation(line: RuntimeLogLine): boolean {
 }
 
 function runtimeGroupContinuation(line: RuntimeLogLine, widget: boolean): 'boundary' | 'reload' | 'continue' {
-  if (isUiWidgetFault(line.text) || isX4FileSignatureNotice(line.text)) return 'boundary';
+  if (isUiWidgetFault(line.text) || isX4FileSignatureNotice(line.text) || isAiScriptWitnessLogLine(line.text)) return 'boundary';
   if (isUiReload(line.text)) return widget ? 'reload' : 'boundary';
   return isContinuation(line) || (widget && luaExtensionFrame(line.text)) ? 'continue' : 'boundary';
 }
@@ -1096,6 +1098,7 @@ function parseCandidate(lines: RuntimeLogLine[], vocabulary?: RuntimeReferenceVo
   const widget = isUiWidgetFault(fullLines[0]);
   const uiFault = widget || isUiReload(fullLines[0]);
   const signatureNotice = isX4FileSignatureNotice(fullLines[0]);
+  const aiWitnessLine = fullLines.length === 1 && isAiScriptWitnessLogLine(fullLines[0]);
   const source = boundRuntimeSource(uiFault ? uiFaultSource(fullLines, widget) : extractSource(fullRaw, fullLines));
   const tagged = taggedRuntimePayload(fullLines[0]);
   const taggedLua = tagged ? positionedTaggedLuaSource(tagged) : undefined;
@@ -1104,13 +1107,17 @@ function parseCandidate(lines: RuntimeLogLine[], vocabulary?: RuntimeReferenceVo
     source.file = taggedLua.file;
     source.line = taggedLua.line;
   }
-  const signature = uiFault ? 'X4 UI validation and reload'
+  const signature = aiWitnessLine
+    ? undefined
+    : uiFault ? 'X4 UI validation and reload'
     : signatureNotice ? undefined
       : taggedLua !== undefined ? taggedLua?.signature
         : tagged && isAuthoredTaggedPayload(tagged) ? undefined : engineSignature(fullRaw);
-  const authored = isAuthoredDiagnostic(fullRaw);
+  const authored = aiWitnessLine || isAuthoredDiagnostic(fullRaw);
   const fileIo = FILE_IO_RE.test(fullRaw);
-  const baseClassification = uiFault ? { kind: 'ui_reload_fault' as const, isEngineFailure: true }
+  const baseClassification = aiWitnessLine
+    ? { kind: 'authored_diagnostic' as const, isEngineFailure: false }
+    : uiFault ? { kind: 'ui_reload_fault' as const, isEngineFailure: true }
     : signatureNotice ? { kind: 'file_io' as const, isEngineFailure: false }
       : candidateKind(source, fullRaw, signature, authored, fileIo);
   const rawEngineIdLeaks = !uiFault && !signatureNotice && !baseClassification.isEngineFailure && vocabulary

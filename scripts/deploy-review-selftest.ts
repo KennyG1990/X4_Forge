@@ -282,6 +282,39 @@ check('deploy-reload-advisory-classifies-disk-scenarios', () => {
       assert.deepEqual(resCD.commands, ['/reloadui']);
     }
 
+    // (e) AI script change -> savegame_load + unchanged witness token detection
+    fs.mkdirSync(path.join(target, 'aiscripts'), { recursive: true });
+    const baseAi = `<aiscript name="order.foo" version="1"><init><debug_text text="'[FORGE-AI-SCRIPT] mod=mod_alpha script=order.foo hash=1111'"/></init></aiscript>`;
+    fs.writeFileSync(path.join(target, 'aiscripts', 'order.foo.xml'), baseAi);
+    const aiBumpedSnap = makeSnap([
+      { path: 'md/qa.xml', content: baseMd },
+      { path: 'ui/panel.lua', content: baseLua },
+      { path: 'ui.xml', content: baseUiXml },
+      { path: 'aiscripts/order.foo.xml', content: baseAi.replace('hash=1111', 'hash=2222') },
+    ]);
+    const resAiBumped = previewDeployReloadAdvisory(aiBumpedSnap, target, baseEffect, null);
+    assert.equal(resAiBumped.status, 'classified');
+    if (resAiBumped.status === 'classified') {
+      assert.equal(resAiBumped.action, 'savegame_load');
+      assert.equal(resAiBumped.needsSavegameLoad, true);
+      assert.deepEqual(resAiBumped.commands, []);
+      assert.deepEqual(resAiBumped.changedAiScripts, ['aiscripts/order.foo.xml']);
+      assert.deepEqual(resAiBumped.unchangedAiScriptWitnesses, []);
+    }
+    const aiUnbumpedSnap = makeSnap([
+      { path: 'md/qa.xml', content: baseMd },
+      { path: 'ui/panel.lua', content: baseLua },
+      { path: 'ui.xml', content: baseUiXml },
+      { path: 'aiscripts/order.foo.xml', content: baseAi.replace('</init>', '<debug_text text="\'edit\'"/></init>') },
+    ]);
+    const resAiUnbumped = previewDeployReloadAdvisory(aiUnbumpedSnap, target, baseEffect, null);
+    assert.equal(resAiUnbumped.status, 'classified');
+    if (resAiUnbumped.status === 'classified') {
+      assert.equal(resAiUnbumped.action, 'savegame_load');
+      assert.deepEqual(resAiUnbumped.unchangedAiScriptWitnesses, ['aiscripts/order.foo.xml']);
+      assert.ok(resAiUnbumped.reasons.some(r => /unchanged \[FORGE-AI-SCRIPT\]/i.test(r)));
+    }
+
     // Negative fail-closed: malformed MD XML & mixed loose+packed catalog target
     const badXmlSnap = makeSnap([{ path: 'md/qa.xml', content: '<mdscript name="qa"><cue name="Unclosed"></mdscript>' }]);
     const resBadXml = previewDeployReloadAdvisory(badXmlSnap, target, baseEffect, null);
@@ -312,6 +345,8 @@ check('deploy-validation-summary-renders-reload-advisory', () => {
     changedCounts: { md: 1, lua: 1, uiXml: 1, aiScripts: 0, otherRuntime: 0, nonRuntime: 0 },
     cueParentRestructures: [{ filePath: 'md/qa.xml', cueName: 'Worker', previousParent: 'ParentA', nextParent: 'ParentB' }],
     addedLuaRegistrations: ['ui/new_panel.lua'],
+    changedAiScripts: [],
+    unchangedAiScriptWitnesses: [],
   };
   const classifiedHtml = renderToStaticMarkup(createElement(DeployValidationSummary, {
     result: { ...fixtures.clean, effect: { reloadAdvisory: advisory } },
@@ -426,5 +461,111 @@ check('deploy-validation-summary-renders-game-reload-outcome', () => {
   assert.match(partialHtml, /data-status="partial-boot"/);
   assert.match(partialHtml, /data-loaded="false"/);
   assert.match(partialHtml, /ui\/new\.lua/);
+
+  const aiStaleHtml = renderToStaticMarkup(createElement(DeployValidationSummary, {
+    result: {
+      ...fixtures.clean,
+      gameReload: {
+        requestedMode: 'ui',
+        status: 'ai-script-stale',
+        loaded: false,
+        runtimeControlEnabled: true,
+        helperAvailable: true,
+        plannedCommands: ['reloadui'],
+        unsupportedCommands: [],
+        needsSavegameLoad: false,
+        needsExtraReloadUiAfterLoad: false,
+        needsFullRestart: false,
+        commands: [{ command: 'reloadui', requestId: 'c'.repeat(32), status: 'invocation-observed', detail: 'Ack' }],
+        markerCheck: { required: true, status: 'matched', expected: 'BUILD_1', matchedLine: 'BUILD_1', matchedAtByte: 42 },
+        startCheck: {
+          configured: true, status: 'complete', run: 'r3', registered: 1, tracked: 1, observed: 1, missing: 0,
+          needsReloadUiAfterLoad: false, advisory: null, files: [{ path: 'ui/a.lua', state: 'observed' }],
+        },
+        aiScriptCheck: {
+          configured: true,
+          status: 'stale-witness',
+          installedScripts: 1,
+          tracked: 1,
+          observed: 0,
+          stale: 1,
+          unobserved: 0,
+          advisory: '1 AI script emitted stale witness.',
+          files: [{
+            path: 'aiscripts/order.foo.xml',
+            scriptId: 'order.foo',
+            kind: 'hash',
+            expectedToken: '2222',
+            observedToken: '1111',
+            observedKind: 'hash',
+            state: 'stale',
+            matchedAtByte: 80,
+          }],
+        },
+        runtimeErrors: { count: 0, samples: [] },
+        boundTo: {
+          modId: 'qa_mod', contentId: 'qa_mod', sourceHash: null, artifactHash: null,
+          bindingHash: null, deployedFingerprint: null, deployReceiptId: null, deployedAt: null, logFenceByte: null,
+        },
+        detail: '1 AI script emitted stale witness.',
+      },
+    },
+  }));
+  assert.match(aiStaleHtml, /data-testid="deploy-ai-script-check"/);
+  assert.match(aiStaleHtml, /data-status="ai-script-stale"/);
+  assert.match(aiStaleHtml, /data-loaded="false"/);
+  assert.match(aiStaleHtml, /saw 1111, expected 2222/);
+
+  const aiCompleteHtml = renderToStaticMarkup(createElement(DeployValidationSummary, {
+    result: {
+      ...fixtures.clean,
+      gameReload: {
+        requestedMode: 'ui',
+        status: 'loaded',
+        loaded: true,
+        runtimeControlEnabled: true,
+        helperAvailable: true,
+        plannedCommands: ['reloadui'],
+        unsupportedCommands: [],
+        needsSavegameLoad: false,
+        needsExtraReloadUiAfterLoad: false,
+        needsFullRestart: false,
+        commands: [{ command: 'reloadui', requestId: 'd'.repeat(32), status: 'invocation-observed', detail: 'Ack' }],
+        markerCheck: { required: false, status: 'not-configured', expected: null, matchedLine: null, matchedAtByte: null },
+        startCheck: {
+          configured: false, status: 'not-configured', run: null, registered: 0, tracked: 0, observed: 0, missing: null,
+          needsReloadUiAfterLoad: false, advisory: null, files: [],
+        },
+        aiScriptCheck: {
+          configured: true,
+          status: 'complete',
+          installedScripts: 1,
+          tracked: 1,
+          observed: 1,
+          stale: 0,
+          unobserved: 0,
+          advisory: null,
+          files: [{
+            path: 'aiscripts/order.foo.xml',
+            scriptId: 'order.foo',
+            kind: 'hash',
+            expectedToken: '2222',
+            observedToken: '2222',
+            observedKind: 'hash',
+            state: 'observed',
+            matchedAtByte: 140,
+          }],
+        },
+        runtimeErrors: { count: 0, samples: [] },
+        boundTo: {
+          modId: 'qa_mod', contentId: 'qa_mod', sourceHash: null, artifactHash: null,
+          bindingHash: null, deployedFingerprint: null, deployReceiptId: null, deployedAt: null, logFenceByte: null,
+        },
+        detail: 'Executed /reloadui; AI witness 1/1 (complete); 0 post-deploy runtime errors.',
+      },
+    },
+  }));
+  assert.match(aiCompleteHtml, /data-testid="deploy-ai-script-check"/);
+  assert.match(aiCompleteHtml, /1\/1 instrumented script\(s\) observed/);
 });
 console.log(JSON.stringify({pass:true,total:checks.length,checks}));

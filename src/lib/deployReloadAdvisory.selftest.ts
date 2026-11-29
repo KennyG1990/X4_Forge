@@ -146,7 +146,7 @@ import {
   }
 }
 
-// First install / catalog change -> full_restart; AI-only -> refreshai
+// First install / catalog change -> full_restart; AI-only -> savegame_load; AI+Lua -> savegame_load_then_reloadui
 {
   const first = classifyDeployReloadAdvisory({
     firstInstall: true,
@@ -160,19 +160,44 @@ import {
   assert.equal(first.status, 'classified');
   if (first.status === 'classified') assert.equal(first.action, 'full_restart');
 
-  const ai = classifyDeployReloadAdvisory({
+  const aiOnly = classifyDeployReloadAdvisory({
     firstInstall: false,
     catalogChanged: false,
     addedPaths: [],
-    modifiedPaths: ['aiscripts/patrol.xml'],
+    modifiedPaths: ['aiscripts/order.patrol.xml'],
+    deletedPaths: [],
+    luaRegistration: null,
+    mdCueComparison: { status: 'checked', restructures: [] },
+    unchangedAiScriptWitnesses: ['aiscripts/order.patrol.xml'],
+  });
+  assert.equal(aiOnly.status, 'classified');
+  if (aiOnly.status === 'classified') {
+    assert.equal(aiOnly.action, 'savegame_load');
+    assert.deepEqual(aiOnly.commands, []);
+    assert.equal(aiOnly.needsSavegameLoad, true);
+    assert.equal(aiOnly.needsExtraReloadUiAfterLoad, false);
+    assert.deepEqual(aiOnly.changedAiScripts, ['aiscripts/order.patrol.xml']);
+    assert.deepEqual(aiOnly.unchangedAiScriptWitnesses, ['aiscripts/order.patrol.xml']);
+    assert.ok(aiOnly.reasons.some(r => /do not reload active AI scripts/i.test(r)));
+    assert.ok(aiOnly.reasons.some(r => /unchanged \[FORGE-AI-SCRIPT\]/i.test(r)));
+  }
+
+  const aiAndLua = classifyDeployReloadAdvisory({
+    firstInstall: false,
+    catalogChanged: false,
+    addedPaths: [],
+    modifiedPaths: ['aiscripts/order.patrol.xml', 'ui/panel.lua'],
     deletedPaths: [],
     luaRegistration: null,
     mdCueComparison: { status: 'checked', restructures: [] },
   });
-  assert.equal(ai.status, 'classified');
-  if (ai.status === 'classified') {
-    assert.equal(ai.action, 'refreshai');
-    assert.deepEqual(ai.commands, ['/refreshai']);
+  assert.equal(aiAndLua.status, 'classified');
+  if (aiAndLua.status === 'classified') {
+    assert.equal(aiAndLua.action, 'savegame_load_then_reloadui');
+    assert.deepEqual(aiAndLua.commands, ['/reloadui']);
+    assert.equal(aiAndLua.needsSavegameLoad, true);
+    assert.equal(aiAndLua.needsExtraReloadUiAfterLoad, true);
+    assert.deepEqual(aiAndLua.changedAiScripts, ['aiscripts/order.patrol.xml']);
   }
 }
 

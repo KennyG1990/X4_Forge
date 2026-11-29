@@ -471,6 +471,28 @@ test('deploy wizard optional reloadGame selector forwards mode/marker and render
           { path: 'ui/b.lua', state: isPreview ? 'unconfirmed' : 'observed' },
         ],
       },
+      aiScriptCheck: {
+        configured: true,
+        status: isPreview ? 'window-unavailable' : 'complete',
+        installedScripts: 1,
+        tracked: 1,
+        observed: isPreview ? 0 : 1,
+        stale: 0,
+        unobserved: isPreview ? 1 : 0,
+        advisory: null,
+        files: [
+          {
+            path: 'aiscripts/order.test.xml',
+            scriptId: 'order.test',
+            kind: 'hash',
+            expectedToken: '222222222222',
+            observedToken: isPreview ? null : '222222222222',
+            observedKind: isPreview ? null : 'hash',
+            state: isPreview ? 'unobserved' : 'observed',
+            matchedAtByte: isPreview ? null : 160,
+          },
+        ],
+      },
       runtimeErrors: { count: 0, samples: [] },
       boundTo: {
         modId: 'forge_regression_lab',
@@ -543,6 +565,9 @@ test('deploy wizard optional reloadGame selector forwards mode/marker and render
   await expect(reloadPanel).toHaveAttribute('data-loaded', 'true');
   await expect(reloadPanel).toContainText('BUILD_E2E_91');
   await expect(reloadPanel).toContainText('2/2 tracked file(s) started');
+  const aiWitnessPanel = page.getByTestId('deploy-ai-script-check');
+  await expect(aiWitnessPanel).toBeVisible();
+  await expect(aiWitnessPanel).toContainText('1/1 instrumented script(s) observed');
   expect(capturedRequests[1]?.reloadGame).toBe('auto');
   expect(capturedRequests[1]?.reloadMarker).toBe('BUILD_E2E_91');
 

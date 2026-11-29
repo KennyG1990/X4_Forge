@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import type { ArtifactEntry } from '../lib/artifactPipeline';
+import { extractAiScriptWitnessDeclaration } from '../lib/aiScriptWitness';
 import {
   classifyDeployReloadAdvisory,
   compareMdCueParents,
@@ -200,6 +201,7 @@ export function previewDeployReloadAdvisory(
     const addedPaths: string[] = [];
     const modifiedPaths: string[] = [];
     const restructures: MdCueParentRestructure[] = [];
+    const unchangedAiScriptWitnesses: string[] = [];
 
     for (const entry of snapshot.plan.entries) {
       const key = pathKey(entry.path);
@@ -211,7 +213,7 @@ export function previewDeployReloadAdvisory(
       if (!plannedSha && entry.sourcePath && fs.existsSync(entry.sourcePath)) {
         const plannedBytes = fs.readFileSync(entry.sourcePath);
         plannedSha = sha256Hex(plannedBytes);
-        if (plannedText === undefined && /^md\/.+\.xml$/i.test(entry.path) && plannedBytes.length <= MAX_MD_XML_BYTES) {
+        if (plannedText === undefined && /^(?:md|aiscripts)\/.+\.xml$/i.test(entry.path) && plannedBytes.length <= MAX_MD_XML_BYTES) {
           plannedText = decodeUtf8Strict(plannedBytes);
         }
       }
@@ -245,6 +247,25 @@ export function previewDeployReloadAdvisory(
           return { status: 'unavailable', detail: cmp.detail };
         }
         restructures.push(...cmp.restructures);
+      } else if (/^aiscripts\/.+\.xml$/i.test(entry.path)) {
+        if (plannedText === undefined && entry.sourcePath && fs.existsSync(entry.sourcePath)) {
+          const plannedStat = fs.lstatSync(entry.sourcePath, { throwIfNoEntry: false });
+          if (plannedStat && plannedStat.isFile() && !plannedStat.isSymbolicLink() && plannedStat.size <= MAX_MD_XML_BYTES) {
+            plannedText = decodeUtf8Strict(fs.readFileSync(entry.sourcePath));
+          }
+        }
+        if (installed.bytes.length <= MAX_MD_XML_BYTES && plannedText !== undefined) {
+          const priorDecl = extractAiScriptWitnessDeclaration(entry.path, decodeUtf8Strict(installed.bytes));
+          const nextDecl = extractAiScriptWitnessDeclaration(entry.path, plannedText);
+          if (
+            priorDecl.status === 'declared'
+            && nextDecl.status === 'declared'
+            && priorDecl.declaration.kind === nextDecl.declaration.kind
+            && priorDecl.declaration.token === nextDecl.declaration.token
+          ) {
+            unchangedAiScriptWitnesses.push(entry.path);
+          }
+        }
       }
     }
 
@@ -256,6 +277,7 @@ export function previewDeployReloadAdvisory(
       deletedPaths,
       luaRegistration,
       mdCueComparison: { status: 'checked', restructures },
+      unchangedAiScriptWitnesses,
     });
   } catch (error: unknown) {
     return {

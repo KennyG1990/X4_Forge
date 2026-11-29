@@ -182,7 +182,7 @@ export default function DeployValidationSummary({ result }: { result: DeployRevi
         className={`rounded border px-2 py-1.5 space-y-1 ${
           gameReload.loaded
             ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
-            : ['reload-failed', 'runtime-error', 'start-check-failed'].includes(gameReload.status)
+            : ['reload-failed', 'runtime-error', 'start-check-failed', 'ai-script-stale', 'ai-script-check-failed'].includes(gameReload.status)
               ? 'border-red-500/40 bg-red-950/30 text-red-200'
               : 'border-amber-500/40 bg-amber-950/30 text-amber-200'
         }`}
@@ -221,6 +221,34 @@ export default function DeployValidationSummary({ result }: { result: DeployRevi
                   .map(f => (
                     <li key={f.path}>
                       <code>{f.path}</code>: {f.state}
+                    </li>
+                  ))}
+              </ul>
+            )}
+          </div>
+        )}
+        {gameReload.aiScriptCheck?.configured && (
+          <div data-testid="deploy-ai-script-check" className="text-[11px] text-slate-300 space-y-0.5">
+            <div>
+              AI script witness ({gameReload.aiScriptCheck.status}): {gameReload.aiScriptCheck.observed}/{gameReload.aiScriptCheck.tracked} instrumented script(s) observed
+            </div>
+            {(gameReload.aiScriptCheck.advisory || gameReload.aiScriptCheck.detail) && (
+              <div className={gameReload.aiScriptCheck.stale > 0 || gameReload.aiScriptCheck.status === 'invalid-witness' ? 'text-red-200' : 'text-amber-200'}>
+                {gameReload.aiScriptCheck.advisory || gameReload.aiScriptCheck.detail}
+              </div>
+            )}
+            {gameReload.aiScriptCheck.files.some(f => f.state !== 'observed') && (
+              <ul className="list-disc pl-5">
+                {gameReload.aiScriptCheck.files
+                  .filter(f => f.state !== 'observed')
+                  .map(f => (
+                    <li key={f.path}>
+                      <code>{f.path}</code>: {f.state}
+                      {f.state === 'stale' && f.observedToken
+                        ? ` (saw ${f.observedToken}, expected ${f.expectedToken})`
+                        : f.expectedToken
+                          ? ` (expected ${f.expectedToken})`
+                          : ''}
                     </li>
                   ))}
               </ul>

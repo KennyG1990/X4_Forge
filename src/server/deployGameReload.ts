@@ -11,6 +11,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {
+  emptyAiScriptWitnessSummary,
+  normalizeAiScriptWitness,
+  type AiScriptWitnessSummary,
+} from '../lib/aiScriptWitness';
+import {
   deriveDeployGameReloadOutcome,
   emptyStartCheck,
   matchBuildMarkerInLogSlice,
@@ -34,6 +39,7 @@ const MAX_HELPER_WAIT_MS = 4500;
 
 export type AddressedRuntimeBrief = RuntimeDebuggerAdapterResult['payload'] & {
   luaBootCoverage?: unknown;
+  aiScriptWitness?: unknown;
 };
 
 export interface RuntimeControlSubjectInput {
@@ -168,6 +174,7 @@ export function previewDeployGameReload(args: {
       matchedAtByte: null,
     },
     startCheck: emptyStartCheck(),
+    aiScriptCheck: emptyAiScriptWitnessSummary(),
     runtimeErrors: { count: 0, samples: [] },
     boundTo,
     detail,
@@ -275,6 +282,7 @@ export async function executeDeployGameReload(args: {
       commands?: DeployGameReloadCommandResult[];
       markerCheck?: DeployBuildMarkerCheck;
       startCheck?: ReturnType<typeof emptyStartCheck>;
+      aiScriptCheck?: AiScriptWitnessSummary;
       runtimeErrors?: { count: number; samples: string[] };
     } = {},
   ): DeployGameReloadResult => ({
@@ -291,6 +299,7 @@ export async function executeDeployGameReload(args: {
     commands: opts.commands ?? [],
     markerCheck: opts.markerCheck ?? emptyMarker,
     startCheck: opts.startCheck ?? emptyStartCheck(),
+    aiScriptCheck: opts.aiScriptCheck ?? emptyAiScriptWitnessSummary(),
     runtimeErrors: opts.runtimeErrors ?? { count: 0, samples: [] },
     boundTo,
     detail,
@@ -358,11 +367,12 @@ export async function executeDeployGameReload(args: {
 
     if (!helperAvailable) {
       const startCheck = normalizeStartCheck(latestBrief.luaBootCoverage);
+      const aiScriptCheck = normalizeAiScriptWitness(latestBrief.aiScriptWitness);
       const runtimeErrors = summarizeRuntimeErrors(latestBrief);
       return makeEarlyResult(
         'not-loaded',
         'No active X4 runtime companion heartbeat observed (game closed, paused without save, or companion not registered); reload not issued.',
-        { helperAvailable: false, startCheck, runtimeErrors },
+        { helperAvailable: false, startCheck, aiScriptCheck, runtimeErrors },
       );
     }
 
@@ -483,6 +493,7 @@ export async function executeDeployGameReload(args: {
 
   let runtimeErrors = summarizeRuntimeErrors(latestBrief);
   let startCheck = normalizeStartCheck(latestBrief.luaBootCoverage);
+  let aiScriptCheck = normalizeAiScriptWitness(latestBrief.aiScriptWitness);
   const evaluateMarker = () => {
     const logPath = getSelectedLogPath();
     const slice = readPostFenceLogSlice(logPath, boundTo.logFenceByte, boundTo.deployedAt);
@@ -503,6 +514,8 @@ export async function executeDeployGameReload(args: {
       runtimeErrors.count > 0
       || startCheck.status === 'invalid-manifest'
       || startCheck.status === 'partial-boot'
+      || aiScriptCheck.status === 'invalid-witness'
+      || aiScriptCheck.status === 'stale-witness'
       || (latestBrief.logRead?.state === 'caught-up'
         && (!markerCheck.required || markerCheck.status === 'matched')
         && (!luaStartCheckRequired || !startCheck.configured || startCheck.status === 'complete'));
@@ -514,6 +527,7 @@ export async function executeDeployGameReload(args: {
       helperAvailable = getControlStatus(makeSubject(latestBrief)).helperAvailable;
       runtimeErrors = summarizeRuntimeErrors(latestBrief);
       startCheck = normalizeStartCheck(latestBrief.luaBootCoverage);
+      aiScriptCheck = normalizeAiScriptWitness(latestBrief.aiScriptWitness);
       markerCheck = evaluateMarker();
     }
   }
@@ -523,6 +537,7 @@ export async function executeDeployGameReload(args: {
     commands,
     markerCheck,
     startCheck,
+    aiScriptCheck,
     runtimeErrors,
   });
 
@@ -540,6 +555,7 @@ export async function executeDeployGameReload(args: {
     commands,
     markerCheck,
     startCheck,
+    aiScriptCheck,
     runtimeErrors,
     boundTo,
     detail: verdict.detail,

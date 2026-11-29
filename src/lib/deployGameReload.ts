@@ -8,6 +8,10 @@
  */
 
 import type { DeployReloadAdvisory } from './deployReloadAdvisory';
+import {
+  emptyAiScriptWitnessSummary,
+  type AiScriptWitnessSummary,
+} from './aiScriptWitness';
 
 export type DeployGameReloadMode = 'none' | 'auto' | 'md' | 'ui' | 'full';
 export type RuntimeReloadCommand = 'refreshmd' | 'reloadui';
@@ -101,6 +105,8 @@ export type DeployGameReloadStatus =
   | 'partial-boot'
   | 'start-check-incomplete'
   | 'start-check-failed'
+  | 'ai-script-stale'
+  | 'ai-script-check-failed'
   | 'runtime-error';
 
 export interface DeployGameReloadBoundIdentity {
@@ -129,6 +135,7 @@ export interface DeployGameReloadResult {
   commands: DeployGameReloadCommandResult[];
   markerCheck: DeployBuildMarkerCheck;
   startCheck: DeployStartCheckSummary;
+  aiScriptCheck?: AiScriptWitnessSummary;
   runtimeErrors: { count: number; samples: string[] };
   boundTo: DeployGameReloadBoundIdentity;
   detail: string;
@@ -248,19 +255,7 @@ export function planDeployGameReload(
     };
   }
 
-  if (advisory.cueParentRestructures.length > 0 && (mode === 'auto' || mode === 'md' || mode === 'full')) {
-    return {
-      outcome: 'requires-savegame-load',
-      commands: [],
-      unsupportedCommands: [],
-      needsSavegameLoad: true,
-      needsExtraReloadUiAfterLoad: advisory.needsExtraReloadUiAfterLoad,
-      needsFullRestart: false,
-      reason: advisory.summary,
-    };
-  }
-
-  if (advisory.needsSavegameLoad && mode === 'auto') {
+  if (advisory.needsSavegameLoad) {
     return {
       outcome: 'requires-savegame-load',
       commands: [],
@@ -535,9 +530,27 @@ export function deriveDeployGameReloadOutcome(input: {
   commands: readonly DeployGameReloadCommandResult[];
   markerCheck: DeployBuildMarkerCheck;
   startCheck: DeployStartCheckSummary;
+  aiScriptCheck?: AiScriptWitnessSummary;
   runtimeErrors: { count: number; samples: readonly string[] };
 }): { status: DeployGameReloadStatus; loaded: boolean; detail: string } {
   const { plan, commands, markerCheck, startCheck, runtimeErrors } = input;
+  const aiScriptCheck = input.aiScriptCheck ?? emptyAiScriptWitnessSummary();
+
+  if (plan.outcome === 'requires-full-restart' || plan.needsFullRestart) {
+    return {
+      status: 'requires-full-restart',
+      loaded: false,
+      detail: plan.reason,
+    };
+  }
+
+  if (plan.outcome === 'requires-savegame-load' || plan.needsSavegameLoad) {
+    return {
+      status: 'requires-savegame-load',
+      loaded: false,
+      detail: plan.reason,
+    };
+  }
 
   const failedCmd = commands.find(cmd => cmd.status === 'failed' || cmd.status === 'refused' || cmd.status === 'expired');
   if (failedCmd) {
@@ -608,6 +621,23 @@ export function deriveDeployGameReloadOutcome(input: {
     };
   }
 
+  if (aiScriptCheck.configured && aiScriptCheck.status === 'invalid-witness') {
+    return {
+      status: 'ai-script-check-failed',
+      loaded: false,
+      detail: aiScriptCheck.detail || 'AI script execution witness declaration is invalid.',
+    };
+  }
+
+  if (aiScriptCheck.configured && aiScriptCheck.status === 'stale-witness') {
+    return {
+      status: 'ai-script-stale',
+      loaded: false,
+      detail: aiScriptCheck.advisory
+        || `Stale AI script execution witness detected (${aiScriptCheck.stale}/${aiScriptCheck.tracked}); save and load that save so X4 loads the deployed aiscripts/.`,
+    };
+  }
+
   if (markerCheck.required && markerCheck.status !== 'matched') {
     return {
       status: 'marker-missing',
@@ -617,10 +647,13 @@ export function deriveDeployGameReloadOutcome(input: {
   }
 
   if (plan.outcome === 'no-op') {
+    const aiNote = aiScriptCheck.configured
+      ? ` AI witness: ${aiScriptCheck.observed}/${aiScriptCheck.tracked} (${aiScriptCheck.status}).`
+      : '';
     return {
       status: 'no-op',
       loaded: true,
-      detail: plan.reason,
+      detail: `${plan.reason}${aiNote}`,
     };
   }
 
@@ -634,6 +667,9 @@ export function deriveDeployGameReloadOutcome(input: {
     } else {
       parts.push('Lua start check skipped (no /reloadui)');
     }
+  }
+  if (aiScriptCheck.configured) {
+    parts.push(`AI witness ${aiScriptCheck.observed}/${aiScriptCheck.tracked} (${aiScriptCheck.status})`);
   }
   parts.push('0 post-deploy runtime errors');
 

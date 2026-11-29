@@ -291,6 +291,8 @@ import { registerSelftests } from "./src/server/selftestRegistry";
 import { RuntimeDebuggerAdapter, expectedInputFromLegacy, runtimeDeployLogBoundary, type RuntimeDebuggerAdapterResult } from "./src/server/runtimeDebuggerAdapter";
 import { readGameLogLoadEvidence, type GameLogDeployBoundary } from "./src/server/gameLogLoadEvidence";
 import { installedLuaBootCoverage } from "./src/server/installedLuaBootCoverage";
+import { installedAiScriptWitness } from "./src/server/installedAiScriptWitness";
+import { emptyAiScriptWitnessSummary } from "./src/lib/aiScriptWitness";
 import { installedRuntimeContentId } from "./src/server/installedExtensionRootFiles";
 import {
   analyzeRuntimeDebugger,
@@ -3234,6 +3236,18 @@ function luaBootStatus(modId: string, folder: string, logPath: string, deploy: L
   });
 }
 
+function aiScriptWitnessStatus(modId: string, folder: string, logPath: string, deploy: LastDeployInfo | null, game = resolveXsdConfig().x4GamePath) {
+  if (!game || !modId || !folder) return null;
+  const extensionsRoot = path.join(game, 'extensions');
+  return installedAiScriptWitness({
+    extensionsRoot,
+    target: deploy?.deployedPath || path.join(extensionsRoot, folder),
+    modId,
+    logPath,
+    fence: deploy ? { at: deploy.deployedAt, boundary: gameLogDeployBoundaries.get(deploy) } : undefined,
+  });
+}
+
 function getGameLogStatus(modIdInput?: string, workspaceName?: string, deployInfo: LastDeployInfo | null = lastDeployInfo) {
   const raw = String(modIdInput || deployInfo?.workspaceName || workspaceName || '');
   const modId = (!modIdInput && deployInfo?.modId) || toSafeModId(raw);
@@ -3271,8 +3285,10 @@ function getGameLogStatus(modIdInput?: string, workspaceName?: string, deployInf
   const candidates = findDebugLogCandidates();
   const selectedLogPath = candidates.find(candidate => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
   const game = resolveXsdConfig().x4GamePath;
-  const luaBootCoverage = luaBootStatus(relevantLastDeploy?.contentId || relevantLastDeploy?.modId || requestedLoadId,
-    relevantLastDeploy ? recordedFolder || relevantLastDeploy.modId : requestedLoadId, selectedLogPath || '', relevantLastDeploy, game);
+  const bootModId = relevantLastDeploy?.contentId || relevantLastDeploy?.modId || requestedLoadId;
+  const bootFolder = relevantLastDeploy ? recordedFolder || relevantLastDeploy.modId : requestedLoadId;
+  const luaBootCoverage = luaBootStatus(bootModId, bootFolder, selectedLogPath || '', relevantLastDeploy, game);
+  const aiScriptWitness = aiScriptWitnessStatus(bootModId, bootFolder, selectedLogPath || '', relevantLastDeploy, game);
 
   if (!selectedLogPath) {
     return {
@@ -3283,6 +3299,7 @@ function getGameLogStatus(modIdInput?: string, workspaceName?: string, deployInf
       checkedPaths: candidates,
       lastDeploy: relevantLastDeploy,
       luaBootCoverage,
+      aiScriptWitness,
       issues: [],
       tailLines: []
     };
@@ -3423,6 +3440,7 @@ function getGameLogStatus(modIdInput?: string, workspaceName?: string, deployInf
     states,
     loadEvidence,
     luaBootCoverage,
+    aiScriptWitness,
     selectedLogPath,
     checkedPaths: candidates,
     logUpdatedAt,
@@ -3620,6 +3638,7 @@ type AddressedDebugWatcherLegacyBrief = {
 
 type AddressedRuntimeDebuggerPayload = RuntimeDebuggerAdapterResult["payload"] & {
   luaBootCoverage?: ReturnType<typeof luaBootStatus>;
+  aiScriptWitness?: ReturnType<typeof aiScriptWitnessStatus>;
 };
 
 function buildAddressedDebugWatcherBrief(
@@ -3662,6 +3681,7 @@ function buildAddressedDebugWatcherBrief(
   if (includeLuaBootCoverage) {
     const owner = deployInfo?.contentId || readContentManifestIdentity(files['content.xml'])?.modId || deployInfo?.modId || modId;
     runtimePayload.luaBootCoverage = luaBootStatus(owner, modId, runtime.selectedLogPath, deployInfo);
+    runtimePayload.aiScriptWitness = aiScriptWitnessStatus(owner, modId, runtime.selectedLogPath, deployInfo);
   }
   const verdict = runtime.payload.verdict;
   const legacyStatus = {
@@ -24434,6 +24454,7 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
             matchedAtByte: null,
           },
           startCheck: emptyStartCheck(),
+          aiScriptCheck: emptyAiScriptWitnessSummary(),
           runtimeErrors: { count: 0, samples: [] },
           boundTo,
           detail: `Post-deploy game reload check could not be completed: ${errorMessage(reloadError)}`,
@@ -24446,7 +24467,7 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
         'game-reload',
         'Running game reload & verification',
         gameReload.loaded ? 'pass'
-          : ['reload-failed', 'runtime-error', 'start-check-failed'].includes(gameReload.status) ? 'fail'
+          : ['reload-failed', 'runtime-error', 'start-check-failed', 'ai-script-stale', 'ai-script-check-failed'].includes(gameReload.status) ? 'fail'
           : 'warn',
         gameReload.detail,
       );

@@ -63,6 +63,8 @@ export type DeployReloadAdvisory =
       changedCounts: DeployReloadChangedCounts;
       cueParentRestructures: MdCueParentRestructure[];
       addedLuaRegistrations: string[];
+      changedAiScripts: string[];
+      unchangedAiScriptWitnesses: string[];
     }
   | {
       status: 'unavailable';
@@ -230,6 +232,7 @@ export interface ClassifyDeployReloadInput {
   luaRegistration: DeployLuaRegistrationSummary;
   mdCueComparison: MdCueComparisonResult;
   comparisonError?: string;
+  unchangedAiScriptWitnesses?: readonly string[];
 }
 
 export function classifyDeployReloadAdvisory({
@@ -241,6 +244,7 @@ export function classifyDeployReloadAdvisory({
   luaRegistration,
   mdCueComparison,
   comparisonError,
+  unchangedAiScriptWitnesses = [],
 }: ClassifyDeployReloadInput): DeployReloadAdvisory {
   if (comparisonError) {
     return { status: 'unavailable', detail: comparisonError };
@@ -261,18 +265,24 @@ export function classifyDeployReloadAdvisory({
     nonRuntime: 0,
   };
   let mdAddedOrDeleted = false;
+  const changedAiScriptSet = new Set<string>();
 
   const tally = (paths: readonly string[], isAddOrDelete: boolean) => {
     for (const rel of paths) {
-      const role = classifyPathRole(rel);
+      const norm = rel.replace(/\\/g, '/');
+      const role = classifyPathRole(norm);
       changedCounts[role] += 1;
       if (role === 'md' && isAddOrDelete) mdAddedOrDeleted = true;
+      if (role === 'aiScripts') changedAiScriptSet.add(norm);
     }
   };
   tally(addedPaths, true);
   tally(modifiedPaths, false);
   tally(deletedPaths, true);
 
+  const changedAiScripts = [...changedAiScriptSet].sort((a, b) => a.localeCompare(b));
+  const unchangedWitnesses = [...new Set(unchangedAiScriptWitnesses.map(p => p.replace(/\\/g, '/')))]
+    .sort((a, b) => a.localeCompare(b));
   const addedLuaRegistrations = luaRegistration?.status === 'added' ? [...luaRegistration.addedPaths] : [];
   const hasAddedLuaReg = addedLuaRegistrations.length > 0;
   const restructures = mdCueComparison.restructures;
@@ -297,6 +307,8 @@ export function classifyDeployReloadAdvisory({
       changedCounts,
       cueParentRestructures: restructures,
       addedLuaRegistrations,
+      changedAiScripts,
+      unchangedAiScriptWitnesses: unchangedWitnesses,
     };
   }
 
@@ -325,6 +337,8 @@ export function classifyDeployReloadAdvisory({
       changedCounts,
       cueParentRestructures: [],
       addedLuaRegistrations,
+      changedAiScripts,
+      unchangedAiScriptWitnesses: unchangedWitnesses,
     };
   }
 
@@ -337,6 +351,16 @@ export function classifyDeployReloadAdvisory({
   }
   if (mdAddedOrDeleted) {
     reasons.push('MD file added or removed; X4 discovers new/removed MD scripts on savegame load or restart.');
+  }
+  if (changedCounts.aiScripts > 0) {
+    reasons.push(
+      `AI script(s) changed (${changedAiScripts.join(', ')}): /refreshmd and /reloadui do not reload active AI scripts; save and load that save (then run /reloadui if this mod loads UI Lua files).`,
+    );
+  }
+  if (unchangedWitnesses.length > 0) {
+    reasons.push(
+      `Modified AI script(s) kept an unchanged [FORGE-AI-SCRIPT] witness token (${unchangedWitnesses.join(', ')}); bump its hash/version/rev token so log verification can distinguish new vs stale bytes.`,
+    );
   }
   if (changedCounts.otherRuntime > 0) {
     reasons.push(`Other XML/runtime files changed (${changedCounts.otherRuntime}: content/libraries/t/etc.); requires savegame load or restart.`);
@@ -351,11 +375,12 @@ export function classifyDeployReloadAdvisory({
   if (changedCounts.md > 0 && restructures.length === 0 && !mdAddedOrDeleted) {
     reasons.push(`Existing MD cue script(s) modified (${changedCounts.md}) with unchanged cue parents; run /refreshmd.`);
   }
-  if (changedCounts.aiScripts > 0) {
-    reasons.push(`AI script(s) changed (${changedCounts.aiScripts}); run /refreshai.`);
-  }
 
-  const needsSavegameLoad = restructures.length > 0 || mdAddedOrDeleted || changedCounts.otherRuntime > 0;
+  const needsSavegameLoad =
+    restructures.length > 0
+    || mdAddedOrDeleted
+    || changedCounts.aiScripts > 0
+    || changedCounts.otherRuntime > 0;
   if (needsSavegameLoad) {
     const hasUiWork = hasAddedLuaReg || changedCounts.lua > 0 || changedCounts.uiXml > 0;
     if (hasUiWork) {
@@ -367,11 +392,13 @@ export function classifyDeployReloadAdvisory({
         needsExtraReloadUiAfterLoad: true,
         needsFullRestart: false,
         restartMayBeRequired: hasAddedLuaReg,
-        summary: 'Needs a savegame load + /reloadui after loading (and new ui.xml entries do not start on savegame load alone).',
+        summary: 'Needs a savegame load + /reloadui after loading (MD/AI/non-MD changes require loading a savegame, and UI Lua entries do not hot-reload AI scripts or new ui.xml registrations).',
         reasons,
         changedCounts,
         cueParentRestructures: restructures,
         addedLuaRegistrations,
+        changedAiScripts,
+        unchangedAiScriptWitnesses: unchangedWitnesses,
       };
     }
     return {
@@ -382,18 +409,21 @@ export function classifyDeployReloadAdvisory({
       needsExtraReloadUiAfterLoad: false,
       needsFullRestart: false,
       restartMayBeRequired: false,
-      summary: 'Needs a savegame load (/refreshmd cannot apply structural/non-MD XML changes).',
+      summary: changedCounts.aiScripts > 0 && restructures.length === 0 && !mdAddedOrDeleted && changedCounts.otherRuntime === 0
+        ? 'Needs a savegame load (/refreshmd and /reloadui do not reload active AI scripts).'
+        : 'Needs a savegame load (/refreshmd cannot apply structural, AI-script, or non-MD XML changes).',
       reasons,
       changedCounts,
       cueParentRestructures: restructures,
       addedLuaRegistrations,
+      changedAiScripts,
+      unchangedAiScriptWitnesses: unchangedWitnesses,
     };
   }
 
   const commands: DeployReloadCommand[] = [];
   if (changedCounts.md > 0) commands.push('/refreshmd');
   if (hasAddedLuaReg || changedCounts.lua > 0 || changedCounts.uiXml > 0) commands.push('/reloadui');
-  if (changedCounts.aiScripts > 0) commands.push('/refreshai');
 
   if (hasAddedLuaReg) {
     return {
@@ -409,6 +439,8 @@ export function classifyDeployReloadAdvisory({
       changedCounts,
       cueParentRestructures: restructures,
       addedLuaRegistrations,
+      changedAiScripts,
+      unchangedAiScriptWitnesses: unchangedWitnesses,
     };
   }
 
@@ -426,6 +458,8 @@ export function classifyDeployReloadAdvisory({
       changedCounts,
       cueParentRestructures: restructures,
       addedLuaRegistrations,
+      changedAiScripts,
+      unchangedAiScriptWitnesses: unchangedWitnesses,
     };
   }
 
@@ -443,29 +477,14 @@ export function classifyDeployReloadAdvisory({
       changedCounts,
       cueParentRestructures: restructures,
       addedLuaRegistrations,
-    };
-  }
-
-  if (changedCounts.lua > 0 || changedCounts.uiXml > 0) {
-    return {
-      status: 'classified',
-      action: 'reloadui',
-      commands,
-      needsSavegameLoad: false,
-      needsExtraReloadUiAfterLoad: false,
-      needsFullRestart: false,
-      restartMayBeRequired: false,
-      summary: `Hot-reload with ${commands.join(' + ')}.`,
-      reasons,
-      changedCounts,
-      cueParentRestructures: restructures,
-      addedLuaRegistrations,
+      changedAiScripts,
+      unchangedAiScriptWitnesses: unchangedWitnesses,
     };
   }
 
   return {
     status: 'classified',
-    action: 'refreshai',
+    action: 'reloadui',
     commands,
     needsSavegameLoad: false,
     needsExtraReloadUiAfterLoad: false,
@@ -476,5 +495,7 @@ export function classifyDeployReloadAdvisory({
     changedCounts,
     cueParentRestructures: restructures,
     addedLuaRegistrations,
+    changedAiScripts,
+    unchangedAiScriptWitnesses: unchangedWitnesses,
   };
 }

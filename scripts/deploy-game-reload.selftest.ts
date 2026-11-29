@@ -9,6 +9,7 @@ import {
   type DeployReloadAdvisory,
 } from '../src/lib/deployReloadAdvisory';
 import { executeDeployGameReload } from '../src/server/deployGameReload';
+import { installedAiScriptWitness } from '../src/server/installedAiScriptWitness';
 import { installedLuaBootCoverage } from '../src/server/installedLuaBootCoverage';
 import { RuntimeControl } from '../src/server/runtimeControl';
 import { RuntimeDebuggerAdapter, runtimeDeployLogBoundary } from '../src/server/runtimeDebuggerAdapter';
@@ -34,6 +35,8 @@ function makeAdvisory(overrides: Partial<Extract<DeployReloadAdvisory, { status:
     changedCounts: baseCounts,
     cueParentRestructures: [],
     addedLuaRegistrations: [],
+    changedAiScripts: [],
+    unchangedAiScriptWitnesses: [],
     ...overrides,
   };
 }
@@ -44,8 +47,10 @@ async function run() {
   const modDir = path.join(extRoot, MOD_ID);
   const uiDir = path.join(modDir, 'ui');
   const mdDir = path.join(modDir, 'md');
+  const aiDir = path.join(modDir, 'aiscripts');
   fs.mkdirSync(uiDir, { recursive: true });
   fs.mkdirSync(mdDir, { recursive: true });
+  fs.mkdirSync(aiDir, { recursive: true });
 
   const logPath = path.join(root, 'debuglog.txt');
   fs.writeFileSync(logPath, '');
@@ -85,6 +90,11 @@ async function run() {
       fs.writeFileSync(path.join(modDir, 'forge-lua-boot.json'), manifestFiles['forge-lua-boot.json']);
     } else {
       fs.rmSync(path.join(modDir, 'forge-lua-boot.json'), { force: true });
+    }
+    if (manifestFiles['aiscripts/order.test.xml']) {
+      fs.writeFileSync(path.join(aiDir, 'order.test.xml'), manifestFiles['aiscripts/order.test.xml']);
+    } else {
+      fs.rmSync(path.join(aiDir, 'order.test.xml'), { force: true });
     }
   };
   syncTargetFiles();
@@ -157,7 +167,14 @@ async function run() {
         logPath: opts.omitLogPath ? '' : logPath,
         fence: { at: deployedAt, boundary },
       });
-      return { ...brief.payload, luaBootCoverage };
+      const aiScriptWitness = installedAiScriptWitness({
+        extensionsRoot: extRoot,
+        target: modDir,
+        modId: MOD_ID,
+        logPath: opts.omitLogPath ? '' : logPath,
+        fence: { at: deployedAt, boundary },
+      });
+      return { ...brief.payload, luaBootCoverage, aiScriptWitness };
     };
 
     return executeDeployGameReload({
@@ -408,6 +425,120 @@ async function run() {
     assert.equal(runtimeErrRes.loaded, false);
     assert.equal(runtimeErrRes.status, 'runtime-error');
     assert.ok(runtimeErrRes.runtimeErrors.count >= 1);
+    checks += 1;
+
+    // (i) Phase 2C: AI script change refuses hot-reload across all modes, catches stale witness even when Lua+marker match,
+    // ignores stale pre-deploy witness before fence, transitions to loaded after savegame load + <init> witness,
+    // and fails closed on invalid witness declarations.
+    // Start a fresh save session after (h)'s intentional runtime error, and write a pre-deploy line BEFORE deploy fence.
+    fs.appendFileSync(logPath, lifecycleLine('save-loaded'));
+    fs.appendFileSync(logPath, `[Scripts] 250.0 *** aicontext<0x00>: [FORGE-AI-SCRIPT] mod=${MOD_ID} script=order.test hash=222222222222\n`);
+    manifestFiles['aiscripts/order.test.xml'] = `<?xml version="1.0"?>
+<aiscript name="order.test" version="2">
+  <init><debug_text text="'[FORGE-AI-SCRIPT] mod=${MOD_ID} script=order.test hash=222222222222'" chance="100"/></init>
+</aiscript>`;
+
+    const aiChangedAdvisory = classifyDeployReloadAdvisory({
+      firstInstall: false,
+      catalogChanged: false,
+      addedPaths: [],
+      modifiedPaths: ['aiscripts/order.test.xml'],
+      deletedPaths: [],
+      luaRegistration: null,
+      mdCueComparison: { status: 'checked', restructures: [] },
+    });
+    const aiRefusedRes = await simulateDeploy(aiChangedAdvisory, { mode: 'full', marker: 'SHOULD_NOT_RUN' });
+    assert.equal(aiRefusedRes.loaded, false);
+    assert.equal(aiRefusedRes.status, 'requires-savegame-load');
+    assert.equal(aiRefusedRes.needsSavegameLoad, true);
+    assert.equal(aiRefusedRes.commands.length, 0);
+
+    // Pre-deploy hash=222222222222 cannot satisfy fenced witness -> awaiting-execution
+    const preFenceBoundary = adapter.readDeployContext(WORKSPACE_ID)?.boundary;
+    assert.ok(preFenceBoundary);
+    const preFenceCheck = installedAiScriptWitness({
+      extensionsRoot: extRoot,
+      target: modDir,
+      modId: MOD_ID,
+      logPath,
+      fence: { at: aiRefusedRes.boundTo.deployedAt!, boundary: preFenceBoundary },
+    });
+    assert.ok(preFenceCheck && preFenceCheck.status === 'awaiting-execution' && preFenceCheck.observed === 0);
+
+    // Old resident AI script keeps running and logs old hash=111111111111 while Lua /reloadui + marker match -> ai-script-stale!
+    stopCompanion = runSyntheticCompanion((cmd, reqId, boot) => {
+      assert.equal(cmd, 'reloadui');
+      fs.appendFileSync(logPath, lifecycleLine('reload-invoked', { boot, ts: Math.floor(Date.now() / 1000), requestId: reqId, command: cmd }));
+      fs.appendFileSync(logPath, bootLine('r_ai_stale', 'phase=begin'));
+      fs.appendFileSync(logPath, bootLine('r_ai_stale', 'file=ui/main.lua'));
+      fs.appendFileSync(logPath, bootLine('r_ai_stale', 'file=ui/new_panel.lua'));
+      fs.appendFileSync(logPath, bootLine('r_ai_stale', 'phase=complete'));
+      fs.appendFileSync(logPath, 'AI_STALE_BUILD_MARKER\n');
+      fs.appendFileSync(logPath, `[Scripts] 300.0 *** aicontext<0x11>: [FORGE-AI-SCRIPT] mod=${MOD_ID} script=order.test hash=111111111111\n`);
+    });
+    const staleAiReloadRes = await simulateDeploy(makeAdvisory({ changedCounts: { ...baseCounts, lua: 1 } }), {
+      mode: 'ui',
+      marker: 'AI_STALE_BUILD_MARKER',
+    });
+    stopCompanion();
+    assert.equal(staleAiReloadRes.loaded, false, staleAiReloadRes.detail);
+    assert.equal(staleAiReloadRes.status, 'ai-script-stale', staleAiReloadRes.detail);
+    assert.equal(staleAiReloadRes.markerCheck.status, 'matched');
+    assert.equal(staleAiReloadRes.startCheck.status, 'complete');
+    assert.equal(staleAiReloadRes.aiScriptCheck?.status, 'stale-witness');
+    assert.equal(staleAiReloadRes.aiScriptCheck?.files[0]?.observedToken, '111111111111');
+    checks += 1;
+
+    // After savegame load, new AI script <init> emits hash=222222222222 -> complete; and subsequent /reloadui returns loaded: true!
+    fs.appendFileSync(logPath, lifecycleLine('save-loaded'));
+    fs.appendFileSync(logPath, `[Scripts] 310.0 *** aicontext<0x22>: [FORGE-AI-SCRIPT] mod=${MOD_ID} script=order.test hash=222222222222\n`);
+    const postLoadCheck = installedAiScriptWitness({
+      extensionsRoot: extRoot,
+      target: modDir,
+      modId: MOD_ID,
+      logPath,
+      fence: { at: aiRefusedRes.boundTo.deployedAt!, boundary: preFenceBoundary },
+    });
+    assert.ok(postLoadCheck && postLoadCheck.status === 'complete' && postLoadCheck.observed === 1);
+
+    stopCompanion = runSyntheticCompanion((cmd, reqId, boot) => {
+      assert.equal(cmd, 'reloadui');
+      fs.appendFileSync(logPath, `[Scripts] 311.0 *** aicontext<0x23>: [FORGE-AI-SCRIPT] mod=${MOD_ID} script=order.test hash=222222222222\n`);
+      fs.appendFileSync(logPath, lifecycleLine('reload-invoked', { boot, ts: Math.floor(Date.now() / 1000), requestId: reqId, command: cmd }));
+      fs.appendFileSync(logPath, bootLine('r_ai_ok', 'phase=begin'));
+      fs.appendFileSync(logPath, bootLine('r_ai_ok', 'file=ui/main.lua'));
+      fs.appendFileSync(logPath, bootLine('r_ai_ok', 'file=ui/new_panel.lua'));
+      fs.appendFileSync(logPath, bootLine('r_ai_ok', 'phase=complete'));
+      fs.appendFileSync(logPath, 'AI_OK_BUILD_MARKER\n');
+    });
+    const completeAiReloadRes = await simulateDeploy(makeAdvisory({ changedCounts: { ...baseCounts, lua: 1 } }), {
+      mode: 'ui',
+      marker: 'AI_OK_BUILD_MARKER',
+    });
+    stopCompanion();
+    assert.equal(completeAiReloadRes.loaded, true, completeAiReloadRes.detail);
+    assert.equal(completeAiReloadRes.status, 'loaded', completeAiReloadRes.detail);
+    assert.equal(completeAiReloadRes.aiScriptCheck?.status, 'complete');
+    assert.equal(completeAiReloadRes.aiScriptCheck?.observed, 1);
+    checks += 1;
+
+    // Negative: invalid AI script witness declaration fails closed with ai-script-check-failed
+    manifestFiles['aiscripts/order.test.xml'] = `<aiscript name="order.test" version="2"><init><debug_text text="'[FORGE-AI-SCRIPT] mod=wrong_mod script=order.test hash=222222222222'"/></init></aiscript>`;
+    stopCompanion = runSyntheticCompanion((cmd, reqId, boot) => {
+      fs.appendFileSync(logPath, lifecycleLine('reload-invoked', { boot, ts: Math.floor(Date.now() / 1000), requestId: reqId, command: cmd }));
+      fs.appendFileSync(logPath, bootLine('r_ai_bad', 'phase=begin'));
+      fs.appendFileSync(logPath, bootLine('r_ai_bad', 'file=ui/main.lua'));
+      fs.appendFileSync(logPath, bootLine('r_ai_bad', 'file=ui/new_panel.lua'));
+      fs.appendFileSync(logPath, bootLine('r_ai_bad', 'phase=complete'));
+      fs.appendFileSync(logPath, 'AI_BAD_MARKER\n');
+    });
+    const invalidAiRes = await simulateDeploy(makeAdvisory({ changedCounts: { ...baseCounts, lua: 1 } }), {
+      mode: 'ui',
+      marker: 'AI_BAD_MARKER',
+    });
+    stopCompanion();
+    assert.equal(invalidAiRes.loaded, false);
+    assert.equal(invalidAiRes.status, 'ai-script-check-failed');
     checks += 1;
 
     console.log(JSON.stringify({ pass: true, checks }));

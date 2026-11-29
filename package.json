@@ -31,7 +31,7 @@
     "test:capabilities": "tsx scripts/capability-contract-audit.ts",
     "test:configuration-grant": "tsx scripts/configuration-grant.selftest.ts",
     "test:configuration-operations": "tsx scripts/configuration-operations.selftest.ts",
-    "test:deploy-reload": "tsx src/lib/deployReloadAdvisory.selftest.ts && tsx src/lib/deployGameReload.selftest.ts && tsx scripts/deploy-game-reload.selftest.ts && tsx scripts/deploy-review-selftest.ts && tsx scripts/runtime-lifecycle.selftest.ts && tsx scripts/runtime-log-freshness.selftest.ts",
+    "test:deploy-reload": "tsx src/lib/aiScriptWitness.selftest.ts && tsx src/lib/deployReloadAdvisory.selftest.ts && tsx src/lib/deployGameReload.selftest.ts && tsx scripts/deploy-game-reload.selftest.ts && tsx scripts/deploy-review-selftest.ts && tsx scripts/runtime-lifecycle.selftest.ts && tsx scripts/runtime-log-freshness.selftest.ts",
     "test:configuration-transport": "tsx scripts/configuration-transport.selftest.ts",
     "test:directory-configuration": "tsx scripts/directory-configuration.selftest.ts",
     "test:mcp-capabilities": "tsx scripts/mcp-capability-selftest.ts",
