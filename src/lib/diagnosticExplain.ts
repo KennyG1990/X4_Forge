@@ -127,6 +127,7 @@ const MD_LISTENER_PITFALL_CODES = new Set([
 const MD_LOOKUP_PITFALL_CODES = new Set([
   'md_pitfall.param3_table_barekey',
   'md_pitfall.products_existence',
+  'md_pitfall.resources_existence',
 ]);
 
 const MD_ACTION_CONTEXT_CODES = new Set([
@@ -369,9 +370,9 @@ const GUIDANCE: Array<{ matches: (code: string) => boolean; value: Guidance }> =
     matches: code => MD_LOOKUP_PITFALL_CODES.has(code),
     value: {
       title: 'Mission Director property or table lookup evaluates unexpectedly',
-      why: 'The expression accesses a bare property key on an event.param3 Lua table ($d.key instead of $d.$key) or tests $Station.products? existence instead of .count gt 0.',
-      impact: 'Unrecognized bare property lookups evaluate to null/false and skip branches silently, while $Station.products? is true even on empty product lists.',
-      next: 'Use $table.$key for Lua-supplied table keys and check $Station.products.count gt 0 when testing whether a station has products.',
+      why: 'The expression accesses a bare property key on an event.param3 Lua table ($d.key instead of $d.$key) or tests bare .products? / .resources? existence on a pseudo warelist/wareamountlist property instead of .count gt 0.',
+      impact: 'Unrecognized bare property lookups evaluate to null/false and skip branches silently, while bare .products? / .resources? on pseudo lists return false or emit "Invalid call to PropertyIterator::NextKey()" at runtime.',
+      next: 'Use $table.$key for Lua-supplied table keys and test .products.count gt 0 or .resources.count gt 0 before reading the pseudo list.',
       basis: 'X4 9.00 Mission Director table-key and pseudo-property semantics',
     },
   },
@@ -830,6 +831,15 @@ export function runDiagnosticExplainSelftest() {
       && /\(value\)s/.test(numericTimeExplain.next)
       && /type time/i.test(numericTimeExplain.impact),
     numericTimeExplain,
+  );
+  const resourcesExplain = make('md_pitfall.resources_existence', 'warning');
+  check(
+    'md_pitfall.resources_existence receives pseudo-property guidance (#80)',
+    resourcesExplain.title === 'Mission Director property or table lookup evaluates unexpectedly'
+      && resourcesExplain.why.includes('.resources?')
+      && resourcesExplain.impact.includes('PropertyIterator::NextKey')
+      && resourcesExplain.next.includes('.resources.count gt 0'),
+    resourcesExplain,
   );
   const allRegisteredFamilyCodes = [
     ...X4_UI_LAYOUT_RULE_CODES,

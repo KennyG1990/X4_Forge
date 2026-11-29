@@ -40,14 +40,14 @@ import { DOMParser, normalizeLineEndings, type Attr, type Document, type Element
 import { lintCompleteScriptExpressionSyntax, lintMdExpressionRules, type MdExpressionFinding } from './expressionAst';
 import { isScriptExpressionRole } from '../../shared/scriptExpressionRole';
 import { analyzeMdCueTrigger, classifyCueRef, mdConditionKind } from './cueLineage';
-import { maskNonExpressionSpans, type ScriptPropertyIndex } from './scriptProperties';
+import { buildScriptPropertyIndex, maskNonExpressionSpans, type ScriptPropertyIndex } from './scriptProperties';
 import { assertXmlInputWithinLimits } from './xmlInputLimits';
 import type { SchemaIndex } from './xsdValidate';
 import type { DiffElementProvenance, DiffElementState } from './diffSimulator';
 import { MD_INITIAL_STATE_COVERAGE_CHECK, type MdInitialStateCause, type MdInitialStateSample, type ValidationCoverageGap } from './validationEvidence';
 
 export interface MdPitfallFinding {
-  code: 'md_pitfall.products_existence' | 'md_pitfall.cancel_conversation_actor_or_template' | 'md_pitfall.ui_listener_one_shot'
+  code: 'md_pitfall.products_existence' | 'md_pitfall.resources_existence' | 'md_pitfall.cancel_conversation_actor_or_template' | 'md_pitfall.ui_listener_one_shot'
     | 'md_pitfall.destroyed_event_source_required'
     | 'md_pitfall.offer_accepted_keyword_cue' | 'md_pitfall.param3_table_barekey' | 'md_pitfall.return_context'
     | 'md_pitfall.numeric_time_value' | 'md_pitfall.no_event_condition' | 'md_pitfall.illegal_instantiate'
@@ -2309,14 +2309,22 @@ export function lintMdPitfalls(xml: string, opts: { propertyUnion?: Set<string>;
     });
   }
 
-  // Prior X4 9.00 station probe (#635): products? was false on producing stations,
-  // whereas products.count worked. Gate the advisory on actual corpus metadata;
-  // do not infer a receiver type or generalize to every pseudo datatype.
+  // Prior X4 9.00 station/workforce traps: .products? was false on producing stations, and
+  // bare .resources? on pseudo warelist/wareamountlist throws Invalid call to PropertyIterator::NextKey().
+  // Gate each advisory on actual corpus metadata; do not infer receiver types.
   const model = opts.propertyIndex?.model;
   const productDefinitions = model ? [...model.datatypes.values()].flatMap(entry =>
     entry.properties.filter(property => property.name === 'products')) : [];
-  if (model?.datatypes.get('warelist')?.pseudo && productDefinitions.length
-    && productDefinitions.every(property => property.type === 'warelist')) {
+  const checkProductsExistence = Boolean(model?.datatypes.get('warelist')?.pseudo && productDefinitions.length
+    && productDefinitions.every(property => property.type === 'warelist'));
+  const resourceDefinitions = model ? [...model.datatypes.values()].flatMap(entry =>
+    entry.properties.filter(property => /(?:^|\.)resources$/i.test(property.name))) : [];
+  const checkResourcesExistence = Boolean(model && resourceDefinitions.length
+    && resourceDefinitions.every(property => {
+      const targetType = property.type.trim().toLowerCase();
+      return Boolean(targetType && model.datatypes.get(targetType)?.pseudo);
+    }));
+  if (checkProductsExistence || checkResourcesExistence) {
     const elements = root.getElementsByTagName('*');
     for (let i = 0; i < elements.length; i++) {
       const element = elements[i] as unknown as { attributes: ArrayLike<{ name: string; value: string }>; lineNumber?: number };
@@ -2325,10 +2333,16 @@ export function lintMdPitfalls(xml: string, opts: { propertyUnion?: Set<string>;
         // Expression-valued attributes only. DOM decoding precedes MD string masking.
         if (!['value', 'exact', 'min', 'max', 'chance', 'weight'].includes(attr.name)) continue;
         const expression = attr.value.replace(/'[^']*'|"[^"]*"/g, match => ' '.repeat(match.length));
-        if (!/\.products\?(?![\w$])/.test(expression)) continue;
-        out.push({ code: 'md_pitfall.products_existence', severity: 'warning', filePath: opts.filePath,
-          line: element.lineNumber,
-          detail: 'Reported X4 9.00 station trap: .products? returned false on producing stations. The loaded scriptproperties.xml defines products as pseudo warelist. For a valid station, test .products.count gt 0 before selecting a product. Receiver type and current game behavior are not established by this advisory; .$products? table keys are a different expression.' });
+        if (checkProductsExistence && /\.products\?(?![\w$])/.test(expression)) {
+          out.push({ code: 'md_pitfall.products_existence', severity: 'warning', filePath: opts.filePath,
+            line: element.lineNumber,
+            detail: 'Reported X4 9.00 station trap: .products? returned false on producing stations. The loaded scriptproperties.xml defines products as pseudo warelist. For a valid station, test .products.count gt 0 before selecting a product. Receiver type and current game behavior are not established by this advisory; .$products? table keys are a different expression.' });
+        }
+        if (checkResourcesExistence && /\.resources\?(?![\w$])/.test(expression)) {
+          out.push({ code: 'md_pitfall.resources_existence', severity: 'warning', filePath: opts.filePath,
+            line: element.lineNumber,
+            detail: 'X4 9.00 pseudo-datatype trap: bare .resources? on pseudo warelist/wareamountlist properties (such as production.resources or workforce.resources) causes "Invalid call to PropertyIterator::NextKey()" at runtime. Test .resources.count gt 0 before reading .resources.list; .$resources? table keys are a different expression.' });
+        }
       }
     }
   }
@@ -3672,6 +3686,35 @@ export function runMdPitfallSelftest(): {
   </cues></mdscript>`;
   ok('suppresses order_cancelled_override_suspension on event.param.exists, .isoverride, .orders.indexof/count, and paired check_any (#67)',
     !lintMdPitfalls(guardedCancelVariants, { filePath: 'md/orders_clean.xml' }).some(f => f.code === overrideCode));
+
+  // --- 7. resources_existence (#80 / X4 9.00 PropertyIterator::NextKey) ---
+  const buildPseudoResourcesTestIndex = (pseudo: boolean) => buildScriptPropertyIndex(`<scriptproperties>
+    <datatype name="warelist"${pseudo ? ' pseudo="true"' : ''}><property name="count" type="integer"/><property name="list" type="list"/></datatype>
+    <datatype name="wareamountlist"${pseudo ? ' pseudo="true"' : ''}><property name="count" type="integer"/><property name="list" type="list"/></datatype>
+    <datatype name="production"><property name="resources" type="warelist"/></datatype>
+    <datatype name="race"><property name="workforce.resources" type="wareamountlist"/></datatype>
+  </scriptproperties>`);
+  const resourcesIndex = buildPseudoResourcesTestIndex(true);
+  const nonPseudoResourcesIndex = buildPseudoResourcesTestIndex(false);
+  const resourcesTrapXml = `<mdscript name="ResourcesTrap"><cues><cue name="Scan">
+    <actions>
+      <do_if value="$hr.workforce.resources?"><debug_text text="'wf'"/></do_if>
+      <do_if value="$mod.resources? and $mod.resources.count gt 0"><debug_text text="'prod'"/></do_if>
+      <do_if value="$hr.workforce.resources.count gt 0 and $mod.resources.list.count"><debug_text text="'safe'"/></do_if>
+      <do_if value="$tbl.$resources?"><debug_text text="'table-key'"/></do_if>
+      <debug_text text="'$mod.resources?'"/>
+    </actions>
+  </cue></cues></mdscript>`;
+  const resourcesFindings = lintMdPitfalls(resourcesTrapXml, { filePath: 'md/resources.xml', propertyIndex: resourcesIndex })
+    .filter(f => f.code === 'md_pitfall.resources_existence');
+  ok('flags bare .resources? on pseudo warelist/wareamountlist without flagging .count, .$resources?, or string literals (#80)',
+    resourcesFindings.length === 2
+    && resourcesFindings.every(f => f.severity === 'warning' && f.detail.includes('PropertyIterator::NextKey'))
+    && resourcesFindings[0].line === 3 && resourcesFindings[1].line === 4,
+    resourcesFindings);
+  ok('skips md_pitfall.resources_existence conservatively when propertyIndex absent or non-pseudo',
+    lintMdPitfalls(resourcesTrapXml, { filePath: 'md/resources.xml' }).every(f => f.code !== 'md_pitfall.resources_existence')
+    && lintMdPitfalls(resourcesTrapXml, { filePath: 'md/resources.xml', propertyIndex: nonPseudoResourcesIndex }).every(f => f.code !== 'md_pitfall.resources_existence'));
 
   // --- degradation ---
   ok('non-mdscript degrades to []', lint('<aiscript name="x"/>').length === 0);

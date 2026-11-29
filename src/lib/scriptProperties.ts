@@ -31,6 +31,25 @@ import { parseExpressionChains } from './expressionAst';
 import { createSourcePositionLocator, createXmlNodePositionLocator } from './xmlSourceSpans';
 import { maskXmlOpaqueMarkup, scanXmlTagTokens } from '../../shared/xmlMarkup';
 
+export const SCRIPT_PROPERTY_XSD_SOURCES = Object.freeze(['aiscripts.xsd', 'common.xsd', 'md.xsd'] as const);
+
+/**
+ * XSD-backed scriptproperties keywords whose runtime value set includes valid game values
+ * omitted by Egosoft from X4 9.00 XSDs (e.g. `flightbehaviour.droneattach`, `class.crystal`,
+ * `activity.seta`, `agentrisk.veryhigh`, `waretransport.condensate`). Keep open/dynamic.
+ */
+export const INCOMPLETE_XSD_IMPORT_KEYWORDS: ReadonlySet<string> = new Set([
+  'activity',
+  'agentrisk',
+  'class',
+  'flightbehaviour',
+  'waretransport',
+]);
+
+export interface ScriptPropertyParseOptions {
+  xsdSources?: Readonly<Record<string, string>>;
+}
+
 export interface SPEntry {
   kind: 'keyword' | 'datatype';
   name: string;
@@ -50,6 +69,8 @@ export interface SPEntry {
   wildcard: boolean;
   /** contains <import> children — property set is dynamic/incomplete, don't type-check */
   dynamic: boolean;
+  /** true when closed enum values were resolved from an XSD <import> source (excluded from global union) */
+  importedEnum?: boolean;
   /** return datatype declared by a dynamic import template (faction.<id> -> faction) */
   dynamicResultType?: string;
 }
@@ -149,7 +170,121 @@ function normalizedPropertyPath(name: string): string[] {
     .filter(Boolean);
 }
 
-export function parseScriptProperties(xml: string): ScriptPropertyModel {
+function normalizeXsdLocalName(node: { localName?: string | null; nodeName: string }): string {
+  return String(node.localName || node.nodeName || '').replace(/^[^:]+:/, '').toLowerCase();
+}
+
+function buildXsdSimpleTypeIndex(xml: string): Map<string, Element> {
+  const out = new Map<string, Element>();
+  if (!xml || typeof xml !== 'string') return out;
+  try {
+    const doc = new DOMParser({ onError: () => { /* degrade gracefully */ } }).parseFromString(xml.replace(/^\uFEFF/, ''), 'text/xml');
+    const root = doc?.documentElement;
+    if (!root) return out;
+    const nodes = root.getElementsByTagName('*');
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i] as Element;
+      if (normalizeXsdLocalName(el) !== 'simpletype') continue;
+      const name = (el.getAttribute('name') || '').trim();
+      if (name && !out.has(name.toLowerCase())) out.set(name.toLowerCase(), el);
+    }
+  } catch { /* degrade gracefully on malformed XSD */ }
+  return out;
+}
+
+function collectSimpleTypeEnumerations(
+  simpleTypes: ReadonlyMap<string, Element>,
+  typeName: string,
+  visited: Set<string>,
+  out: Array<{ value: string; doc: string }>,
+): void {
+  const key = typeName.trim().toLowerCase();
+  if (!key || key === 'expression' || visited.has(key)) return;
+  visited.add(key);
+  const st = simpleTypes.get(key);
+  if (!st) return;
+  const descendants = st.getElementsByTagName('*');
+  for (let i = 0; i < descendants.length; i++) {
+    const el = descendants[i] as Element;
+    const local = normalizeXsdLocalName(el);
+    if (local === 'enumeration') {
+      const value = (el.getAttribute('value') || '').trim();
+      if (!value) continue;
+      let doc = '';
+      const sub = el.getElementsByTagName('*');
+      for (let j = 0; j < sub.length; j++) {
+        if (normalizeXsdLocalName(sub[j]) === 'documentation') {
+          doc = (sub[j].textContent || '').trim();
+          if (doc) break;
+        }
+      }
+      out.push({ value, doc });
+    } else if (local === 'union') {
+      const members = (el.getAttribute('memberTypes') || '').split(/\s+/).filter(Boolean);
+      for (const member of members) {
+        collectSimpleTypeEnumerations(simpleTypes, member, visited, out);
+      }
+    }
+  }
+}
+
+function resolveXsdKeywordImport(
+  keywordName: string,
+  importEl: Element,
+  getSimpleTypes: (sourceBase: string) => Map<string, Element> | null,
+): Array<{ name: string; result: string; type: string }> | null {
+  const rawSource = (importEl.getAttribute('source') || '').trim().replace(/\\/g, '/');
+  const sourceBase = rawSource.split('/').pop()?.toLowerCase() || '';
+  if (!sourceBase.endsWith('.xsd')) return null;
+  const simpleTypes = getSimpleTypes(sourceBase);
+  if (!simpleTypes || !simpleTypes.size) return null;
+
+  const propEl = importEl.getElementsByTagName('property')[0] as Element | undefined;
+  if (!propEl || (propEl.getAttribute('name') || '').trim() !== '@value') return null;
+  const resultType = (propEl.getAttribute('type') || '').trim();
+  const ignorePrefix = ['true', '1'].includes((propEl.getAttribute('ignoreprefix') || '').trim().toLowerCase());
+
+  const select = importEl.getAttribute('select') || '';
+  const targetTypeNames: string[] = [];
+  for (const match of select.matchAll(/@name\s*=\s*(['"])([^'"]+)\1/g)) {
+    targetTypeNames.push(match[2].trim().toLowerCase());
+  }
+  const suffixMatch = /substring\(\s*@name\s*,[^=]+\)\s*=\s*(['"])([^'"]+)\1/i.exec(select);
+  if (suffixMatch) {
+    const suffix = suffixMatch[2].trim().toLowerCase();
+    for (const typeName of simpleTypes.keys()) {
+      if (typeName.endsWith(suffix)) targetTypeNames.push(typeName);
+    }
+  }
+  if (!targetTypeNames.length) return null;
+
+  const rawEnums: Array<{ value: string; doc: string }> = [];
+  const visited = new Set<string>();
+  for (const typeName of targetTypeNames) {
+    collectSimpleTypeEnumerations(simpleTypes, typeName, visited, rawEnums);
+  }
+  if (!rawEnums.length) return null;
+
+  const prefix = `${keywordName.toLowerCase()}.`;
+  const deduped = new Map<string, { name: string; result: string; type: string }>();
+  for (const item of rawEnums) {
+    let val = item.value.trim();
+    if (ignorePrefix && val.toLowerCase().startsWith(prefix)) {
+      val = val.slice(prefix.length).trim();
+    }
+    if (!/^[A-Za-z_][\w]*$/.test(val)) continue;
+    const key = val.toLowerCase();
+    const existing = deduped.get(key);
+    if (!existing) {
+      deduped.set(key, { name: val, result: item.doc, type: resultType });
+    } else if (!existing.result && item.doc) {
+      existing.result = item.doc;
+    }
+  }
+  return deduped.size ? [...deduped.values()] : null;
+}
+
+export function parseScriptProperties(xml: string, opts?: ScriptPropertyParseOptions): ScriptPropertyModel {
   const model: ScriptPropertyModel = { keywords: new Map(), datatypes: new Map(), parsedProperties: 0 };
   if (!xml || typeof xml !== 'string') return model;
   let doc: ReturnType<DOMParser['parseFromString']>;
@@ -160,6 +295,22 @@ export function parseScriptProperties(xml: string): ScriptPropertyModel {
   }
   const root = doc?.documentElement;
   if (!root || root.nodeName !== 'scriptproperties') return model;
+
+  const xsdByBase = new Map<string, string>();
+  if (opts?.xsdSources) {
+    for (const [key, content] of Object.entries(opts.xsdSources)) {
+      const base = key.replace(/\\/g, '/').split('/').pop()?.toLowerCase() || '';
+      if (base && typeof content === 'string' && content) xsdByBase.set(base, content);
+    }
+  }
+  const parsedXsdCache = new Map<string, Map<string, Element> | null>();
+  const getSimpleTypes = (sourceBase: string): Map<string, Element> | null => {
+    if (parsedXsdCache.has(sourceBase)) return parsedXsdCache.get(sourceBase) ?? null;
+    const raw = xsdByBase.get(sourceBase);
+    const built = raw ? buildXsdSimpleTypeIndex(raw) : null;
+    parsedXsdCache.set(sourceBase, built);
+    return built;
+  };
 
   for (let i = 0; i < root.childNodes.length; i++) {
     const node = root.childNodes[i] as unknown as { nodeType: number; nodeName: string; getAttribute?: (n: string) => string | null; getElementsByTagName?: (n: string) => ArrayLike<{ getAttribute: (n: string) => string | null }>; childNodes?: ArrayLike<{ nodeType: number; nodeName: string }> };
@@ -182,17 +333,27 @@ export function parseScriptProperties(xml: string): ScriptPropertyModel {
       dynamic: false,
     };
     // properties can be direct children OR nested inside <import> templates; count only
-    // direct <property> children as the static set, and any <import> marks it dynamic.
+    // direct <property> children as the static set, unless a closed XSD enum resolves.
     const kids = node.childNodes || [];
+    let hasImport = false;
+    let hasUnresolvedImport = false;
+    const importedRecords: Array<{ name: string; result: string; type: string }> = [];
     for (let k = 0; k < kids.length; k++) {
       const kid = kids[k] as unknown as { nodeType: number; nodeName: string; getAttribute?: (n: string) => string | null };
       if (kid.nodeType !== 1) continue;
       if (kid.nodeName === 'import') {
-        entry.dynamic = true;
+        hasImport = true;
         const imported = (kid as unknown as { getElementsByTagName?: (n: string) => ArrayLike<{ getAttribute: (n: string) => string | null }> })
           .getElementsByTagName?.('property');
         const resultType = imported?.[0]?.getAttribute?.('type') || '';
         if (resultType && !entry.dynamicResultType) entry.dynamicResultType = resultType.toLowerCase();
+        if (kind === 'keyword' && !INCOMPLETE_XSD_IMPORT_KEYWORDS.has(name)) {
+          const resolved = resolveXsdKeywordImport(name, kid as unknown as Element, getSimpleTypes);
+          if (resolved?.length) importedRecords.push(...resolved);
+          else hasUnresolvedImport = true;
+        } else {
+          hasUnresolvedImport = true;
+        }
         continue;
       }
       if (kid.nodeName !== 'property' || !kid.getAttribute) continue;
@@ -211,6 +372,32 @@ export function parseScriptProperties(xml: string): ScriptPropertyModel {
         const doc = kid.getAttribute('result') || '';
         if (doc && !entry.headDocs.has(head)) entry.headDocs.set(head, doc);
       } else entry.wildcard = true; // pure placeholder like "{$numeric}"
+    }
+    if (hasImport) {
+      if (kind === 'keyword' && !hasUnresolvedImport && !INCOMPLETE_XSD_IMPORT_KEYWORDS.has(name)
+        && importedRecords.length > 0 && entry.properties.length === 0) {
+        const merged = new Map<string, { name: string; result: string; type: string }>();
+        for (const rec of importedRecords) {
+          const key = rec.name.toLowerCase();
+          const existing = merged.get(key);
+          if (!existing) merged.set(key, { ...rec });
+          else if (!existing.result && rec.result) existing.result = rec.result;
+        }
+        for (const rec of merged.values()) {
+          model.parsedProperties++;
+          entry.propNames.push(rec.name);
+          entry.properties.push(rec);
+          const head = propertyHead(rec.name);
+          if (head) {
+            entry.heads.add(head);
+            if (rec.result && !entry.headDocs.has(head)) entry.headDocs.set(head, rec.result);
+          }
+        }
+        entry.dynamic = false;
+        entry.importedEnum = true;
+      } else {
+        entry.dynamic = true;
+      }
     }
     (kind === 'keyword' ? model.keywords : model.datatypes).set(name, entry);
   }
@@ -251,8 +438,8 @@ export function resolveDatatypeProperties(model: ScriptPropertyModel, name: stri
   return out;
 }
 
-export function buildScriptPropertyIndex(xml: string): ScriptPropertyIndex {
-  const model = parseScriptProperties(xml);
+export function buildScriptPropertyIndex(xml: string, opts?: ScriptPropertyParseOptions): ScriptPropertyIndex {
+  const model = parseScriptProperties(xml, opts);
   return buildScriptPropertyIndexFromModel(model);
 }
 
@@ -262,6 +449,7 @@ export function buildScriptPropertyIndexFromModel(model: ScriptPropertyModel): S
   const bareOk = new Set<string>();
   const continuations = new Map<string, Set<string>>();
   for (const entry of [...model.keywords.values(), ...model.datatypes.values()]) {
+    if (entry.importedEnum) continue;
     for (const h of entry.heads) {
       union.add(h);
       const d = entry.headDocs.get(h);
@@ -294,7 +482,8 @@ export function buildScriptPropertyIndexFromModel(model: ScriptPropertyModel): S
   for (const entry of model.datatypes.values()) {
     pathProperties.datatypes.set(entry.name, resolveDatatypeProperties(model, entry.name));
   }
-  return { model, union, docs, bareOk, continuations, pathProperties, loaded: union.size > 0 };
+  const hasImportedEnum = [...model.keywords.values()].some(entry => Boolean(entry.importedEnum && entry.heads.size > 0));
+  return { model, union, docs, bareOk, continuations, pathProperties, loaded: union.size > 0 || hasImportedEnum };
 }
 
 /* ------------------------------------------------------------------ *
@@ -1927,6 +2116,117 @@ export function runScriptPropertiesSelftest(): {
   ok('incompatible non-component receiver family refuses bogus isclass narrowing',
     incompatibleGuard.some(f => f.segment === 'npctemplate' && f.typeContext?.datatype === 'faction' && f.typeContext?.confidence === 'declared'),
     incompatibleGuard);
+
+  // --- Unit 93 (#80): XSD-imported closed keyword enums + incomplete-XSD & union isolation guards ---
+  const xsdKeywordSpXml = `<scriptproperties>
+    <keyword name="commandaction">
+      <import source="common.xsd" select="/xs:schema/xs:simpleType[@name='commandactionlookup']//xs:enumeration">
+        <property name="@value" result="xs:annotation/xs:documentation/text()" type="commandaction" ignoreprefix="true" />
+      </import>
+    </keyword>
+    <keyword name="weaponmode">
+      <import source="common.xsd" select="/xs:schema/xs:simpleType[@name='weaponmodelookup' or @name='turretmodelookup']//xs:enumeration">
+        <property name="@value" result="xs:annotation/xs:documentation/text()" type="weaponmode" ignoreprefix="true" />
+      </import>
+    </keyword>
+    <keyword name="attention">
+      <import source="common.xsd" select="/xs:schema/xs:simpleType[@name='attentionlookup']//xs:enumeration">
+        <property name="@value" result="xs:annotation/xs:documentation/text()" type="attention" />
+      </import>
+    </keyword>
+    <keyword name="roompopulationtype">
+      <import source="common.xsd" select="/xs:schema/xs:simpleType[@name='roompopulationtypelookup']//xs:enumeration">
+        <property name="@value" result="xs:annotation/xs:documentation/text()" type="roompopulationtype" ignoreprefix="true" />
+      </import>
+    </keyword>
+    <keyword name="flightbehaviour">
+      <import source="common.xsd" select="/xs:schema/xs:simpleType[@name='flightbehaviourlookup']//xs:enumeration">
+        <property name="@value" result="xs:annotation/xs:documentation/text()" type="flightbehaviour" ignoreprefix="true" />
+      </import>
+    </keyword>
+    <datatype name="commandaction"><property name="name" type="string" /></datatype>
+    <datatype name="weaponmode"><property name="name" type="string" /></datatype>
+    <datatype name="attention"><property name="id" type="string" /></datatype>
+    <datatype name="roompopulationtype"><property name="name" type="string" /></datatype>
+    <datatype name="flightbehaviour"><property name="id" type="string" /></datatype>
+    <datatype name="string" />
+    <datatype name="integer" />
+    <datatype name="ship"><property name="ammo.{$macro}" type="integer" /></datatype>
+  </scriptproperties>`;
+  const xsdCommonXml = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+    <xs:simpleType name="commandactionlookup">
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="commandaction.flying"><xs:annotation><xs:documentation>Flying</xs:documentation></xs:annotation></xs:enumeration>
+        <xs:enumeration value="commandaction.flyingto" />
+        <xs:enumeration value="commandaction.attacking" />
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="weaponmodelookup">
+      <xs:union memberTypes="weaponmodebase expression" />
+    </xs:simpleType>
+    <xs:simpleType name="weaponmodebase">
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="weaponmode.attackenemies" />
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="turretmodelookup">
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="weaponmode.defend" />
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="attentionlookup">
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="unknown" />
+        <xs:enumeration value="visible" />
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="roompopulationtypelookup">
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="ammo" />
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:simpleType name="flightbehaviourlookup">
+      <xs:restriction base="xs:string">
+        <xs:enumeration value="flightbehaviour.generic" />
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:schema>`;
+  const xsdIdx = buildScriptPropertyIndex(xsdKeywordSpXml, { xsdSources: { 'common.xsd': xsdCommonXml } });
+  const withoutXsdIdx = buildScriptPropertyIndex(xsdKeywordSpXml);
+  ok('without xsdSources, commandaction stays dynamic and conservative',
+    withoutXsdIdx.model.keywords.get('commandaction')?.dynamic === true
+    && lintScriptPropertyExpression('commandaction.fleeing', withoutXsdIdx).length === 0);
+  const cmdFleeing = lintScriptPropertyExpression('commandaction.fleeing', xsdIdx);
+  ok('closed XSD keyword enum flags invalid commandaction.fleeing with flying suggestion (#80)',
+    cmdFleeing.length === 1
+    && cmdFleeing[0].code === 'scriptproperty.unknown'
+    && cmdFleeing[0].severity === 'warning'
+    && cmdFleeing[0].root === 'commandaction'
+    && cmdFleeing[0].segment === 'fleeing'
+    && cmdFleeing[0].suggestions.includes('flying'),
+    cmdFleeing);
+  ok('valid closed XSD keyword enums and dynamic selectors pass cleanly',
+    lintScriptPropertyExpression('commandaction.flying + " " + commandaction.flying.name + " " + commandaction.{$cmd} + " " + attention.visible + " " + weaponmode.attackenemies + " " + weaponmode.defend', xsdIdx).length === 0,
+    lintScriptPropertyExpression('commandaction.flying + " " + commandaction.flying.name + " " + commandaction.{$cmd} + " " + attention.visible + " " + weaponmode.attackenemies + " " + weaponmode.defend', xsdIdx));
+  const cmdBadTail = lintScriptPropertyExpression('commandaction.flying.bogus', xsdIdx);
+  ok('downstream property typo after resolved XSD keyword enum carries declared result datatype',
+    cmdBadTail.length === 1
+    && cmdBadTail[0].segment === 'bogus'
+    && cmdBadTail[0].typeContext?.datatype === 'commandaction'
+    && cmdBadTail[0].typeContext?.confidence === 'declared',
+    cmdBadTail);
+  ok('traceScriptPropertyExpression resolves closed XSD enum and rejects invalid member',
+    traceScriptPropertyExpression('commandaction.flying', xsdIdx).status === 'resolved'
+    && traceScriptPropertyExpression('commandaction.flying', xsdIdx).resultType === 'commandaction'
+    && traceScriptPropertyExpression('commandaction.fleeing', xsdIdx).status === 'unknown-property');
+  const ammoSub = lintScriptPropertyExpression('$ship.ammo', xsdIdx);
+  ok('importedEnum keywords stay excluded from global union and bareOk (sub-selector preserved)',
+    !xsdIdx.union.has('flying') && !xsdIdx.union.has('visible') && !xsdIdx.bareOk.has('ammo')
+    && ammoSub.length === 1 && ammoSub[0].code === 'scriptproperty.requires_subselector',
+    ammoSub);
+  ok('incomplete XSD keywords stay dynamic with zero false positives',
+    xsdIdx.model.keywords.get('flightbehaviour')?.dynamic === true
+    && lintScriptPropertyExpression('flightbehaviour.droneattach', xsdIdx).length === 0);
 
   const passed = checks.filter(c => c.pass).length;
   const allPassed = passed === checks.length;

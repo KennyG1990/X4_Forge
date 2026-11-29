@@ -179,6 +179,7 @@ function entryFromReference(reference: ScriptPropertyReference): SPEntry {
     properties: reference.properties.map(property => ({ ...property })),
     wildcard,
     dynamic: reference.dynamic,
+    importedEnum: reference.importedEnum,
     dynamicResultType: reference.dynamicResultType,
   };
 }

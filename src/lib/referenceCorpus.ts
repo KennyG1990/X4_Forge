@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import os from 'os';
 import path from 'path';
 import { DOMParser } from '@xmldom/xmldom';
-import { parseScriptProperties, type ScriptPropertyIndex } from './scriptProperties';
+import { parseScriptProperties, SCRIPT_PROPERTY_XSD_SOURCES, type ScriptPropertyIndex } from './scriptProperties';
 import { parseLocalizationXml, resolveLocName, type LocalizationMap } from './x4ObjectIndex';
 import { getCurrentReferenceManifestGeneration, listReferenceManifestFiles } from './referenceManifest';
 import { directElementChildren, type ElementLike } from './xmlLite';
@@ -132,6 +132,7 @@ export interface ScriptPropertyReference {
   parent?: string;
   pseudo?: boolean;
   dynamic: boolean;
+  importedEnum?: boolean;
   dynamicResultType?: string;
   properties: ScriptPropertyRecord[];
   /** Function-like selector properties; X4 stores these as `<property>` records too. */
@@ -166,7 +167,7 @@ export interface ReferenceCorpus {
   };
 }
 
-type ReferenceFileKind = 'factions' | 'wares' | 'jobs' | 'aiscript' | 'scriptproperties' | 'localization' | 'map' | 'macro-index';
+type ReferenceFileKind = 'factions' | 'wares' | 'jobs' | 'aiscript' | 'scriptproperties' | 'scriptproperties-xsd' | 'localization' | 'map' | 'macro-index';
 interface ReferenceFile {
   absolute: string;
   relative: string;
@@ -255,6 +256,7 @@ function referenceKind(relativeInput: string): ReferenceFileKind | null {
   if (inner === 'libraries/wares.xml') return 'wares';
   if (inner === 'libraries/jobs.xml') return 'jobs';
   if (inner === 'libraries/scriptproperties.xml') return 'scriptproperties';
+  if (inner === 'libraries/aiscripts.xsd' || inner === 'libraries/common.xsd' || inner === 'libraries/md.xsd') return 'scriptproperties-xsd';
   if (inner === 'index/macros.xml') return 'macro-index';
   if (inner.startsWith('aiscripts/') && inner.endsWith('.xml')) return 'aiscript';
   if (inner.startsWith('t/') && /-l044\.xml$/i.test(inner)) return 'localization';
@@ -292,6 +294,7 @@ function discoverReferenceFiles(
     listReferenceManifestFiles(root, { consumer: 'reference-corpus' }, 20_000),
     listReferenceManifestFiles(root, { q: 'libraries/jobs.xml' }, 1_000),
     listReferenceManifestFiles(root, { domain: 'aiscripts', extension: '.xml' }, 20_000),
+    listReferenceManifestFiles(root, { domain: 'libraries', extension: '.xsd' }, 1_000),
   ].filter((value): value is NonNullable<typeof value> => Boolean(value));
   if (manifests.length) {
     const records = new Map<string, (typeof manifests)[number]['files'][number]>();
@@ -337,6 +340,7 @@ function discoverReferenceFiles(
     add(path.join(base, 'libraries', 'wares.xml'), source, 'wares');
     add(path.join(base, 'libraries', 'jobs.xml'), source, 'jobs');
     add(path.join(base, 'libraries', 'scriptproperties.xml'), source, 'scriptproperties');
+    for (const xsd of SCRIPT_PROPERTY_XSD_SOURCES) add(path.join(base, 'libraries', xsd), source, 'scriptproperties-xsd');
     add(path.join(base, 'index', 'macros.xml'), source, 'macro-index');
     addTree(path.join(base, 't'), source, 'localization', p => /-l044\.xml$/i.test(p));
     addTree(path.join(base, 'maps'), source, 'map');
@@ -575,6 +579,7 @@ function parsePropertyReferences(files: ReferenceFile[]): {
     dynamic = false,
     dynamicResultType?: string,
     pseudo?: boolean,
+    importedEnum?: boolean,
   ) => {
     const name = nameInput.trim().toLowerCase();
     if (!name) return;
@@ -588,6 +593,7 @@ function parsePropertyReferences(files: ReferenceFile[]): {
       parent: parent || existing.parent,
       pseudo: pseudo ?? existing.pseudo,
       dynamic: existing.dynamic || dynamic,
+      importedEnum: importedEnum ?? existing.importedEnum,
       dynamicResultType: dynamicResultType || existing.dynamicResultType,
       properties,
       functions: properties.filter(property => /[.<{]/.test(property.name)),
@@ -597,6 +603,7 @@ function parsePropertyReferences(files: ReferenceFile[]): {
       parent,
       pseudo,
       dynamic,
+      importedEnum,
       dynamicResultType,
       properties,
       functions: properties.filter(property => /[.<{]/.test(property.name)),
@@ -608,9 +615,23 @@ function parsePropertyReferences(files: ReferenceFile[]): {
     sourceInputs.push(Object.freeze({
       path: file.relative, source: file.source, sha256: createHash('sha256').update(bytes).digest('hex'),
     }));
-    const model = parseScriptProperties(xml);
+    const dirAbs = path.dirname(file.absolute);
+    const dirRel = path.posix.dirname(forward(file.relative));
+    const xsdSources: Record<string, string> = {};
+    for (const xsdName of SCRIPT_PROPERTY_XSD_SOURCES) {
+      const xsdAbs = path.join(dirAbs, xsdName);
+      if (!referenceFileStat(xsdAbs)) continue;
+      const xsdBytes = fs.readFileSync(xsdAbs);
+      xsdSources[xsdName] = xsdBytes.toString('utf8');
+      sourceInputs.push(Object.freeze({
+        path: `${dirRel}/${xsdName}`,
+        source: file.source,
+        sha256: createHash('sha256').update(xsdBytes).digest('hex'),
+      }));
+    }
+    const model = parseScriptProperties(xml, Object.keys(xsdSources).length ? { xsdSources } : undefined);
     for (const entry of [...model.keywords.values(), ...model.datatypes.values()]) {
-      merge(entry.kind, entry.name, entry.properties, entry.parent, entry.dynamic, entry.dynamicResultType, entry.pseudo);
+      merge(entry.kind, entry.name, entry.properties, entry.parent, entry.dynamic, entry.dynamicResultType, entry.pseudo, entry.importedEnum);
     }
     // DLC diffs commonly add properties directly to an existing datatype/keyword,
     // with the owner present only in the selector rather than as a payload element.
@@ -928,12 +949,9 @@ export function readCurrentScriptPropertySourceInputs(
     directories.push({ file, stamp });
     return true;
   };
-  const include = (sourceRoot: string, source: string) => {
-    const directory = path.join(sourceRoot, 'libraries');
-    if (!physicalDirectory(directory)) return;
-    const file = path.join(directory, 'scriptproperties.xml');
+  const includeFile = (file: string, source: string): boolean => {
     const stamp = observed(file);
-    if (!stamp) return;
+    if (!stamp) return false;
     if (!stamp.isFile() || stamp.isSymbolicLink() || stamp.nlink !== 1n
       || key(fs.realpathSync.native(file)) !== key(file)
       || inputs.length >= SCRIPT_PROPERTY_INPUT_LIMITS.files
@@ -959,7 +977,16 @@ export function readCurrentScriptPropertySourceInputs(
       }));
       files.push({ file, stamp });
       remaining -= read;
+      return true;
     } finally { fs.closeSync(fd); }
+  };
+  const include = (sourceRoot: string, source: string) => {
+    const directory = path.join(sourceRoot, 'libraries');
+    if (!physicalDirectory(directory)) return;
+    if (!includeFile(path.join(directory, 'scriptproperties.xml'), source)) return;
+    for (const xsdName of SCRIPT_PROPERTY_XSD_SOURCES) {
+      includeFile(path.join(directory, xsdName), source);
+    }
   };
   try {
     if (!physicalDirectory(root)) return;
@@ -1152,6 +1179,55 @@ export function runReferenceCorpusSelftest(): {
     ok('traversal rejected', traversal);
     let missingRoot = false; try { getReferenceCorpus(path.join(tmp, 'missing-root'), true); } catch (e) { missingRoot = /does not exist/i.test(String(e)); }
     ok('missing reference root fails explicitly', missingRoot);
+
+    // XSD-imported keyword enum resolution + freshness tracking (#80)
+    write('libraries/scriptproperties.xml', `<scriptproperties>
+      <keyword name="commandaction">
+        <import source="common.xsd" select="/xs:schema/xs:simpleType[@name='commandactionlookup']//xs:enumeration">
+          <property name="@value" result="xs:annotation/xs:documentation/text()" type="commandaction" ignoreprefix="true" />
+        </import>
+      </keyword>
+      <datatype name="commandaction"><property name="name" type="string" /></datatype>
+      <datatype name="string" />
+    </scriptproperties>`);
+    write('libraries/common.xsd', `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:simpleType name="commandactionlookup">
+        <xs:restriction base="xs:string">
+          <xs:enumeration value="commandaction.flying"><xs:annotation><xs:documentation>Flying</xs:documentation></xs:annotation></xs:enumeration>
+          <xs:enumeration value="commandaction.attacking" />
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:schema>`);
+    const xsdCorpus = getReferenceCorpus(tmp, true);
+    const cmdKw = xsdCorpus.scriptProperties.find(p => p.kind === 'keyword' && p.name === 'commandaction');
+    ok('reference corpus resolves XSD-imported keyword enum into closed keyword properties (#80)',
+      cmdKw?.dynamic === false && cmdKw?.importedEnum === true
+      && cmdKw.properties.some(p => p.name === 'flying' && p.type === 'commandaction' && p.result === 'Flying'),
+      JSON.stringify(cmdKw));
+    const xsdSnapshot = readCurrentScriptPropertySourceInputs(tmp);
+    ok('property provenance includes scriptproperties.xml and sibling XSD in sync with snapshot (#80)',
+      xsdCorpus.scriptPropertySourceInputs?.length === 2
+      && xsdCorpus.scriptPropertySourceInputs[0].path === 'libraries/scriptproperties.xml'
+      && xsdCorpus.scriptPropertySourceInputs[1].path === 'libraries/common.xsd'
+      && JSON.stringify(xsdSnapshot) === JSON.stringify(xsdCorpus.scriptPropertySourceInputs),
+      JSON.stringify({ sourceInputs: xsdCorpus.scriptPropertySourceInputs, xsdSnapshot }));
+    write('libraries/common.xsd', `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <xs:simpleType name="commandactionlookup">
+        <xs:restriction base="xs:string">
+          <xs:enumeration value="commandaction.flying" />
+          <xs:enumeration value="commandaction.docking" />
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:schema>`);
+    const updatedXsdSnapshot = readCurrentScriptPropertySourceInputs(tmp);
+    ok('bounded property snapshot detects edited sibling XSD before rebuild (#80)',
+      updatedXsdSnapshot?.length === 2
+      && updatedXsdSnapshot[1].sha256 !== xsdCorpus.scriptPropertySourceInputs?.[1].sha256);
+    expireReferenceCorpusCheckCache();
+    const rebuiltXsdCorpus = getReferenceCorpus(tmp);
+    ok('corpus automatically rebuilds when sibling XSD changes (#80)',
+      rebuiltXsdCorpus !== xsdCorpus
+      && rebuiltXsdCorpus.scriptProperties.find(p => p.kind === 'keyword' && p.name === 'commandaction')?.properties.some(p => p.name === 'docking') === true);
   } finally {
     clearReferenceCorpusCache();
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* temp cleanup only */ }

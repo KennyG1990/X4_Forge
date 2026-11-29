@@ -22,7 +22,7 @@ import { dataPath } from "../lib/dataDir";
 import { buildSchemaIndex, type SchemaIndex } from "../lib/xsdValidate";
 import { expandIncludeChain } from "../lib/schemaRegistry";
 import { extractBaseGameFile as catDatExtractBaseGameFile } from "../lib/x4CatDat";
-import { buildScriptPropertyIndex, runScriptPropertiesSelftest, type ScriptPropertyIndex } from "../lib/scriptProperties";
+import { buildScriptPropertyIndex, runScriptPropertiesSelftest, SCRIPT_PROPERTY_XSD_SOURCES, type ScriptPropertyIndex } from "../lib/scriptProperties";
 import { ORDER_PARAM_TYPES, runAiscriptLintSelftest } from "../lib/aiscriptLint";
 import { runMdPitfallSelftest } from "../lib/mdPitfallLints";
 import { getReferenceCorpus, readCurrentScriptPropertySourceInputs, SCRIPT_PROPERTY_INPUT_LIMITS } from "../lib/referenceCorpus";
@@ -97,7 +97,12 @@ export function getScriptPropertyIndex(): ScriptPropertyIndex | null {
     if (scriptPropertyCache && scriptPropertyCache.key === key) return scriptPropertyCache.index;
     const hit = catDatExtractBaseGameFile(resolved.x4GamePath, "libraries/scriptproperties.xml");
     if (!hit || !hit.text) return null;
-    const index = buildScriptPropertyIndex(hit.text);
+    const xsdSources: Record<string, string> = {};
+    for (const xsdName of SCRIPT_PROPERTY_XSD_SOURCES) {
+      const xsdHit = catDatExtractBaseGameFile(resolved.x4GamePath, `libraries/${xsdName}`);
+      if (xsdHit?.text) xsdSources[xsdName] = xsdHit.text;
+    }
+    const index = buildScriptPropertyIndex(hit.text, Object.keys(xsdSources).length ? { xsdSources } : undefined);
     if (!index.loaded) return null;
     scriptPropertyCache = { key, index };
     return index;
