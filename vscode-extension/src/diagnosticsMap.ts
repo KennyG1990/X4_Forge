@@ -76,6 +76,20 @@ export function formatDiagnosticSourceRef(sourceRef?: string): string | undefine
 }
 
 /**
+ * Exclude info-severity advisories and coverage-gap notes from IDE Problems by default
+ * while preserving errors and warnings unless explicitly opted in.
+ */
+export function filterProblemsFindings(
+  flat: FlatFinding[],
+  includeInfoDiagnostics = false,
+): FlatFinding[] {
+  if (includeInfoDiagnostics) return flat || [];
+  return (flat || []).filter(
+    (finding) => finding?.severity === "error" || finding?.severity === "warning",
+  );
+}
+
+/**
  * Map flat findings onto the mod's loaded files. `loadedFiles` comes from the validate
  * response's `source.loaded`; a finding whose filePath is absent or unknown anchors to
  * content.xml when loaded (structure-level findings), else counts as unanchored.
@@ -268,6 +282,25 @@ export function runDiagnosticsMapSelftest() {
       && mdOccurrenceRefs[2].sourceRef === 'md.reference_unpositioned:["md/story.xml",2]'
       && mdOccurrenceRefs[3].message === 'Duplicate cue name "DupCue". (cue@DupCue)'
       && !mdOccurrenceRefs.some(row => row.message.includes("md.reference") || row.message.includes("md.declaration")),
+  );
+
+  const filterSample: FlatFinding[] = [
+    { severity: "error", code: "e1", message: "Real error" },
+    { severity: "warning", code: "w1", message: "Real warning" },
+    { severity: "info", code: "scriptproperty.unresolved_type", message: "Coverage note" },
+  ];
+  const defaultFiltered = filterProblemsFindings(filterSample);
+  ok(
+    "filter_problems_omits_info_by_default_preserves_errors_and_warnings",
+    defaultFiltered.length === 2
+      && defaultFiltered[0] === filterSample[0]
+      && defaultFiltered[1] === filterSample[1],
+  );
+  const optInFiltered = filterProblemsFindings(filterSample, true);
+  ok(
+    "filter_problems_retains_info_when_opted_in",
+    optInFiltered.length === 3
+      && optInFiltered[2] === filterSample[2],
   );
 
   const passed = checks.filter(c => c.pass).length;

@@ -1454,6 +1454,11 @@ const REVIEWED_MIDDLEWARE_IDENTIFIERS = new Set([
   'ledgerMiddleware',
   'projectApiInputMiddleware',
   'apiUnknownRouteMiddleware',
+  'apiJsonErrorMiddleware',
+]);
+
+const REVIEWED_ERROR_MIDDLEWARE_IDENTIFIERS = new Set([
+  'apiJsonErrorMiddleware',
 ]);
 
 function isReviewedMiddlewareArgument(argument: ts.Expression, file: ts.SourceFile): boolean {
@@ -1612,13 +1617,15 @@ function reviewedMiddlewareDeclarationErrors(file: ts.SourceFile, source: string
       continue;
     }
     const declaration = matches[0];
-    if (!declaration.body || declaration.parameters.length !== 3 ||
+    const expectedParamCount = REVIEWED_ERROR_MIDDLEWARE_IDENTIFIERS.has(name) ? 4 : 3;
+    if (!declaration.body || declaration.parameters.length !== expectedParamCount ||
       declaration.parameters.some(parameter => !ts.isIdentifier(parameter.name))) {
-      errors.push(`${source}: reviewed middleware ${name} must be one explicit three-parameter function declaration`);
+      const countLabel = expectedParamCount === 4 ? 'four-parameter' : 'three-parameter';
+      errors.push(`${source}: reviewed middleware ${name} must be one explicit ${countLabel} function declaration`);
       continue;
     }
     const parameterNames = declaration.parameters.map(parameter => (parameter.name as ts.Identifier).text);
-    const nextName = parameterNames[2];
+    const nextName = parameterNames[expectedParamCount - 1];
     const aliasSources = new Map<string, ts.Expression[]>();
     const localAliasNames = new Set<string>();
     const rootIdentifier = (expression: ts.Expression): ts.Identifier | null => {

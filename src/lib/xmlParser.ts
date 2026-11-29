@@ -120,6 +120,8 @@ export function parseXMLToWorkspace(xmlText: string, options: { path?: string; i
 
     const mdscript = xmlDoc.getElementsByTagName("mdscript")[0];
     if (!mdscript) {
+      const rootTag = xmlDoc.documentElement?.tagName?.toLowerCase();
+      if (rootTag === 'diff') return null;
       throw new Error("Missing main root <mdscript> node.");
     }
 

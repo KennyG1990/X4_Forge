@@ -29,7 +29,7 @@ import { createNativePerformanceHost } from "./nativePerformanceHost";
 import type { NativeOperationId, NativeWireBinding } from "../../shared/nativePerformanceProtocol";
 import type { ForgePerformanceOutcome } from "../../shared/forgePerformance";
 import { isNativePerformanceRetirementNotice, type NativePerformanceEndpoint } from "../../shared/nativePerformanceChannel";
-import { createDiagnosticRangeMapper, mapFlatFindings, type FlatFinding } from "./diagnosticsMap";
+import { createDiagnosticRangeMapper, filterProblemsFindings, mapFlatFindings, type FlatFinding } from "./diagnosticsMap";
 import { buildXmlAssociations, listModFolders, writeRecommendations, writeXmlAssociations } from "./modFolder";
 import { atomicWriteFile, replaceFileSetAtomically } from "./durableWrite";
 import { xmlCursorContext } from "./langContext";
@@ -1756,6 +1756,11 @@ export function activate(context: vscode.ExtensionContext): void {
         if (event.affectsConfiguration("x4forge.forgeRoot")) {
           devReloadWatcher?.refreshConfiguration();
         }
+        if (event.affectsConfiguration("x4forge.problemsIncludeInfoDiagnostics")) {
+          for (const doc of vscode.workspace.textDocuments) scheduleLiveValidation(context, doc, 80);
+          let idx = 0;
+          for (const root of trackedModRoots) scheduleLiveRootValidation(context, root, 120 + (idx++) * 40);
+        }
       }),
     );
 
@@ -3083,6 +3088,7 @@ const liveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const liveQueueFinishes = new Map<string, NativeFinish>();
 const liveGenerations = new Map<string, number>();
 const diagnosticUrisByRoot = new Map<string, Set<string>>();
+const trackedModRoots = new Set<string>();
 
 function setRootValidationWarning(root: string, code: string, message: string): void {
   const finish = beginNativeOperation('native.validation.apply');
@@ -3176,7 +3182,8 @@ async function validateNodeDocument(doc: vscode.TextDocument, key: string, gener
       if (/manifest|package|doctor|readiness/.test(code) || /no mission cue|no executable entry point/.test(message)) return false;
       return !finding.filePath || finding.filePath.replace(/\\/g, '/').toLowerCase() === pathName;
     });
-    const mapped = mapFlatFindings(relevant, [pathName]);
+    const includeInfo = vscode.workspace.getConfiguration("x4forge", doc.uri).get<boolean>("problemsIncludeInfoDiagnostics") === true;
+    const mapped = mapFlatFindings(filterProblemsFindings(relevant, includeInfo), [pathName]);
     const list = mapped.byFile.get(pathName) || [];
     finishPhase();
     finishPhase = beginNativeOperation('native.validation.apply');
@@ -3209,7 +3216,9 @@ async function validateNodeDocument(doc: vscode.TextDocument, key: string, gener
 }
 
 function scheduleLiveRootValidation(context: vscode.ExtensionContext, root: string, delayMs = 650): void {
-  const key = path.resolve(root).toLowerCase();
+  const resolvedRoot = path.resolve(root);
+  trackedModRoots.add(resolvedRoot);
+  const key = resolvedRoot.toLowerCase();
   const prior = liveTimers.get(key);
   if (prior) clearTimeout(prior);
   liveQueueFinishes.get(key)?.('superseded');
@@ -3323,7 +3332,8 @@ async function liveValidateRoot(root: string, generation: number): Promise<void>
     if (liveGenerations.get(key) !== generation) { finishPhase('superseded'); return; }
     finishPhase();
     finishPhase = beginNativeOperation('native.validation.map');
-    const mapped = mapFlatFindings(data.flat || [], files.map((f) => f.path));
+    const includeInfo = vscode.workspace.getConfiguration("x4forge", vscode.Uri.file(root)).get<boolean>("problemsIncludeInfoDiagnostics") === true;
+    const mapped = mapFlatFindings(filterProblemsFindings(data.flat || [], includeInfo), files.map((f) => f.path));
     finishPhase();
     finishPhase = beginNativeOperation('native.validation.apply');
     const currentUris = new Set<string>();
@@ -3448,16 +3458,27 @@ async function offerAdopt(context: vscode.ExtensionContext, uri: vscode.Uri): Pr
   }
 }
 
+async function readJsonResponseSafe<T>(res: Response, label: string): Promise<T> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    const preview = text.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+    throw new Error(`${label} returned non-JSON response (HTTP ${res.status})${preview ? `: ${preview}` : ""}`);
+  }
+}
+
 async function adoptFolderIntoCanvas(context: vscode.ExtensionContext, folderName: string): Promise<void> {
   try {
     if (!backend?.owned || !backend.token) throw new Error("no owned sidecar");
     const auth = backendApiHeaders(backend, true);
     const wsRes = await fetch(`${backend.baseUrl}/api/agent/workspace`, { headers: auth });
-    const wsData = (await wsRes.json()) as { version?: number };
+    const wsData = await readJsonResponseSafe<{ version?: number; error?: string }>(wsRes, "workspace read");
+    if (!wsRes.ok) throw new Error(wsData.error || `workspace read refused (HTTP ${wsRes.status})`);
     const importRes = await fetch(`${backend.baseUrl}/api/agent/mod-folder/import`, {
       method: "POST", headers: freshActionOperationHeaders(auth), body: JSON.stringify({ path: folderName }),
     });
-    const imported = (await importRes.json()) as { success?: boolean; workspace?: unknown; report?: { skipped?: unknown[]; reason?: string }; error?: string };
+    const imported = await readJsonResponseSafe<{ success?: boolean; workspace?: unknown; report?: { skipped?: unknown[]; reason?: string }; error?: string }>(importRes, "mod-folder import");
     if (!importRes.ok || !imported.success || !imported.workspace) {
       telemetryBump(context, "guardRefusals");
       throw new Error(imported.error || imported.report?.reason || `guarded import refused (HTTP ${importRes.status})`);
@@ -3466,7 +3487,7 @@ async function adoptFolderIntoCanvas(context: vscode.ExtensionContext, folderNam
       method: "POST", headers: freshActionOperationHeaders(auth),
       body: JSON.stringify({ workspace: imported.workspace, expectedVersion: wsData.version }),
     });
-    const committed = (await commitRes.json()) as { applied?: boolean; error?: string };
+    const committed = await readJsonResponseSafe<{ applied?: boolean; error?: string }>(commitRes, "workspace commit");
     if (commitRes.status === 409) {
       telemetryBump(context, "conflictCount");
       throw new Error("canvas changed while adopting — nothing applied; re-run adopt when ready");

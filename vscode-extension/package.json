@@ -212,6 +212,11 @@
           "type": "boolean",
           "default": true,
           "description": "When authored text changes on disk, offer an explicit guarded import into the canvas. Compare-and-swap protection refuses lossy imports or concurrent canvas changes instead of overwriting."
+        },
+        "x4forge.problemsIncludeInfoDiagnostics": {
+          "type": "boolean",
+          "default": false,
+          "description": "Include informational advisories and coverage-gap notes in the IDE Problems panel alongside errors and warnings. Off by default so clean mods only surface errors and warnings in Problems; the Studio Diagnostics panel continues to show all informational findings."
         }
       }
     }

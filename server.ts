@@ -776,11 +776,11 @@ function apiResponseDeadlineMiddleware(req: express.Request, res: express.Respon
 }
 app.use(apiResponseDeadlineMiddleware);
 
-// A real schema-enriched complex MD graph is larger than the old 5 MiB ceiling before it
-// reaches any handler (AI Influence: 8.2 MiB / 2,018 nodes; DeadAir: 5.1 MiB / 1,196).
-// The API is authenticated and localhost-only; 32 MiB leaves bounded headroom while the
+// A real schema-enriched complex MD graph is larger than the old 32 MiB ceiling before it
+// reaches any handler (large multi-file MD mods easily surpass 32 MiB before node compaction).
+// The API is authenticated and localhost-only; 128 MiB leaves bounded headroom while the
 // graph representation is compacted away from per-node schema-metadata duplication.
-app.use(express.json({ limit: "32mb" }));
+app.use(express.json({ limit: "128mb" }));
 
 // Enable CORS only for this app's same-port localhost origins.
 function localCorsMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
@@ -27047,6 +27047,43 @@ function apiUnknownRouteMiddleware(req: express.Request, res: express.Response, 
   return next();
 }
 app.use(apiUnknownRouteMiddleware);
+
+function apiJsonErrorMiddleware(
+  err: unknown,
+  req: express.Request,
+  res: express.Response,
+  _next: express.NextFunction,
+) {
+  if (!req.path.startsWith('/api/') || res.headersSent) return _next(err);
+  const record = (err && typeof err === 'object') ? (err as Record<string, unknown>) : {};
+  const status = Number(record.status ?? record.statusCode ?? 0);
+  if (record.type === 'entity.too.large' || status === 413) {
+    return res.status(413).json({
+      ok: false,
+      success: false,
+      code: 'PAYLOAD_TOO_LARGE',
+      error: 'Request JSON body exceeded the server payload limit.',
+      ...(typeof record.limit === 'number' ? { limitBytes: record.limit } : {}),
+      ...(typeof record.length === 'number' ? { receivedBytes: record.length } : {}),
+    });
+  }
+  if (record.type === 'entity.parse.failed' || (err instanceof SyntaxError && status === 400)) {
+    return res.status(400).json({
+      ok: false,
+      success: false,
+      code: 'INVALID_JSON',
+      error: 'Request body is not valid JSON.',
+    });
+  }
+  const codeStatus = status >= 400 && status < 600 ? status : 500;
+  return res.status(codeStatus).json({
+    ok: false,
+    success: false,
+    code: typeof record.code === 'string' && record.code ? record.code : 'INTERNAL_ERROR',
+    error: typeof record.message === 'string' && record.message ? record.message : 'Internal server error.',
+  });
+}
+app.use(apiJsonErrorMiddleware);
 
 initializeReferenceCorpus();
 setupDevOrProd().then(() => {

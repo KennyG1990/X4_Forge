@@ -7258,6 +7258,7 @@ export const FORGE_UI_ACTION_PARITY_CENSUS: readonly ForgeUiActionParityRowV1[] 
         'x4forge.debug',
         'x4forge.forgeRoot',
         'x4forge.nodePath',
+        'x4forge.problemsIncludeInfoDiagnostics',
         'x4forge.stateDir',
         'x4forge.textHoverAlternateLanguage',
         'x4forge.textHoverLanguage',

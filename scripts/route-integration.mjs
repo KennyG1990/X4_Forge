@@ -746,6 +746,29 @@ async function main() {
   ok('stateful_route_missing_identity_fails_named', (await req('GET', '/api/agent/workspace', SESSION_TOKEN, undefined, { workspaceId: '' })).json?.code === 'WORKSPACE_ID_REQUIRED');
   ok('stateful_route_unknown_identity_fails_named', (await req('GET', '/api/agent/workspace', SESSION_TOKEN, undefined, { workspaceId: 'ws_ffffffffffffffffffffffff' })).json?.code === 'WORKSPACE_NOT_FOUND');
   ok('legacy_unbound_key_denied_workspace_state', (await req('GET', '/api/agent/workspace', LEGACY_UNBOUND_KEY, undefined, { workspaceId: WORKSPACE_ID })).json?.code === 'WORKSPACE_BINDING_REQUIRED');
+  const malformedJsonOpId = `forge_op_${crypto.randomBytes(16).toString('hex')}`;
+  const malformedJsonRes = await fetch(BASE + '/api/agent/workspace', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${SESSION_TOKEN}`,
+      'Content-Type': 'application/json',
+      'x-client-id': CLIENT_ID,
+      'x-workspace-id': WORKSPACE_ID,
+      'x-forge-operation-id': malformedJsonOpId,
+    },
+    body: '{invalid-json',
+  });
+  const malformedJsonRaw = await malformedJsonRes.text();
+  let malformedJsonBody = null;
+  try { malformedJsonBody = JSON.parse(malformedJsonRaw); } catch { /* checked below */ }
+  ok('api_malformed_json_returns_structured_400_without_html',
+    malformedJsonRes.status === 400
+      && (malformedJsonRes.headers.get('content-type') || '').toLowerCase().includes('application/json')
+      && malformedJsonBody?.code === 'INVALID_JSON'
+      && malformedJsonBody?.ok === false
+      && malformedJsonBody?.success === false
+      && !/<!doctype|<html\b/i.test(malformedJsonRaw),
+    `status=${malformedJsonRes.status} ct=${malformedJsonRes.headers.get('content-type')} body=${malformedJsonRaw.slice(0, 120)}`);
   const agentSchema = await req('GET', '/api/agent/schema', null);
   const deployStatusEntries = agentSchema.json?.endpoints?.filter(endpoint =>
     endpoint.path === '/api/agent/status' && endpoint.method === 'GET') ?? [];

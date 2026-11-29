@@ -34,6 +34,8 @@ interface XMLPatchSystemProps {
   workspace: ModWorkspace;
   setWorkspace: React.Dispatch<React.SetStateAction<ModWorkspace>>;
   readWorkspaceBinding: () => BulkWorkspaceBinding;
+  pendingPretarget?: { targetFile: string; selector?: string } | null;
+  onConsumePretarget?: () => void;
   saveCheckpoint?: (customTarget?: ModWorkspace) => void;
   onServerWorkspaceApplied?: (workspace: ModWorkspace, metadata: { workspaceHash: string; snapshotHash: string; version: number }) => void;
 }
@@ -220,7 +222,15 @@ if (typeof window !== 'undefined') {
   });
 }
 
-export default function XMLPatchSystem({ workspace, setWorkspace, readWorkspaceBinding, saveCheckpoint, onServerWorkspaceApplied }: XMLPatchSystemProps) {
+export default function XMLPatchSystem({
+  workspace,
+  setWorkspace,
+  readWorkspaceBinding,
+  pendingPretarget: pendingPretargetProp,
+  onConsumePretarget,
+  saveCheckpoint,
+  onServerWorkspaceApplied,
+}: XMLPatchSystemProps) {
   // QoL: default to a target that actually exists in vanilla (ship_macros.xml
   // does not — first open used to show a resolution error).
   const [targetFile, setTargetFile] = useState<string>('libraries/wares.xml');
@@ -374,6 +384,18 @@ export default function XMLPatchSystem({ workspace, setWorkspace, readWorkspaceB
 
   const dtBasePreview = useMemo(() => previewPaneText(baseFileContent), [baseFileContent]);
   const dtPatchPreview = useMemo(() => previewPaneText(dtResult?.diffXml), [dtResult]);
+
+  const onConsumePretargetRef = useRef(onConsumePretarget);
+  onConsumePretargetRef.current = onConsumePretarget;
+
+  useEffect(() => {
+    if (!pendingPretargetProp?.targetFile) return;
+    pendingPretarget = null; // consumed — never replays on a later mount
+    setTargetFile(pendingPretargetProp.targetFile);
+    setPretargetSelector(pendingPretargetProp.selector || '');
+    setRightPanelTab(pendingPretargetProp.selector ? 'patch' : 'difftool');
+    onConsumePretargetRef.current?.();
+  }, [pendingPretargetProp]);
 
   // B13b2: override-map "DIFF→PATCH" jump — pre-target this workbench from anywhere.
   // The event usually fires while this component is UNMOUNTED (the same event switches

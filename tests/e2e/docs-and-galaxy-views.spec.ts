@@ -1,4 +1,5 @@
-import { expect, test, type Page } from './request-transport';
+import { expect, fetchFixtureResponse, test, type Page } from './request-transport';
+import { E2E_API_ORIGIN, E2E_TOKEN } from '../../playwright.config';
 import { buildTemplateWorkspace } from '../../src/lib/modTemplates';
 import { buildMergedGalaxyMap } from '../../src/lib/galaxyMap';
 import { readServerWorkspace, seedServerWorkspace } from './ephemeral';
@@ -91,12 +92,34 @@ test('Docs & Pattern Library renders Markdown/code cleanly and unconfigured Gala
   await expect(page.getByTestId('docs-confirm-recipe-btn')).toBeVisible();
 
   // 5. Galaxy Map (live unconfigured server): fail-closed error surface with zero internal API path leak.
-  await page.locator('[data-workspace-view="galaxy"]').click();
-  const galaxy = page.getByTestId('galaxy-map-view');
-  await expect(galaxy).toBeVisible();
-  await expect(galaxy).toContainText('Galaxy map unavailable', { timeout: 10_000 });
-  await expect(galaxy).toContainText('X4 game path not set.');
-  expect(await galaxy.innerText()).not.toContain('/api/agent/galaxy-map');
+  const configHeaders = { Authorization: `Bearer ${E2E_TOKEN}`, 'Content-Type': 'application/json' };
+  const priorConfigRes = await fetchFixtureResponse(`${E2E_API_ORIGIN}/api/schema/config`, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${E2E_TOKEN}` },
+  });
+  expect(priorConfigRes.ok).toBe(true);
+  const priorConfigJson = await priorConfigRes.json() as { config?: { x4GamePath?: string } };
+  const priorGamePath = String(priorConfigJson?.config?.x4GamePath ?? '');
+  const clearConfigRes = await fetchFixtureResponse(`${E2E_API_ORIGIN}/api/schema/config`, {
+    method: 'POST',
+    headers: configHeaders,
+    body: JSON.stringify({ x4GamePath: '' }),
+  });
+  expect(clearConfigRes.ok).toBe(true);
+  try {
+    await page.locator('[data-workspace-view="galaxy"]').click();
+    const galaxy = page.getByTestId('galaxy-map-view');
+    await expect(galaxy).toBeVisible();
+    await expect(galaxy).toContainText('Galaxy map unavailable', { timeout: 10_000 });
+    await expect(galaxy).toContainText('X4 game path not set.');
+    expect(await galaxy.innerText()).not.toContain('/api/agent/galaxy-map');
+  } finally {
+    await fetchFixtureResponse(`${E2E_API_ORIGIN}/api/schema/config`, {
+      method: 'POST',
+      headers: configHeaders,
+      body: JSON.stringify({ x4GamePath: priorGamePath }),
+    });
+  }
 });
 
 test('Galaxy Map renders cluster and sector SVG map without route leaks (UI-P6A)', async ({ page }) => {

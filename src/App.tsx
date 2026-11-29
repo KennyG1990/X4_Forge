@@ -418,6 +418,8 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
   }, [loadSchemaLibrary]);
 
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('blueprint');
+  const [pendingXmlPatchPretarget, setPendingXmlPatchPretarget] = useState<{ targetFile: string; selector?: string } | null>(null);
+  const clearPendingXmlPatchPretarget = React.useCallback(() => setPendingXmlPatchPretarget(null), []);
   const [projectTabRequest, setProjectTabRequest] = useState<{ tab: 'overview' | 'xml-references' | 'release'; nonce: number }>({
     tab: 'overview',
     nonce: 0,
@@ -1385,9 +1387,18 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
   }, [workspace]);
 
   // B13b2: override-map → Diff→Patch pre-target. The Doctor dispatches; App switches the
-  // view; XMLPatchSystem (same event) sets the target file + difftool tab.
+  // view; XMLPatchSystem (same event or lazy-mount prop) sets the target file + difftool tab.
   useEffect(() => {
-    const handlePretarget = () => { setWorkspaceView('xmlpatch'); setActiveSidebarTab('config'); };
+    const handlePretarget = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ targetFile?: unknown; selector?: unknown }>).detail;
+      const targetFile = String(detail?.targetFile || '').trim();
+      const selector = String(detail?.selector || '').trim();
+      if (targetFile) {
+        setPendingXmlPatchPretarget({ targetFile, ...(selector ? { selector } : {}) });
+      }
+      setWorkspaceView('xmlpatch');
+      setActiveSidebarTab('config');
+    };
     window.addEventListener('xmlpatch-pretarget', handlePretarget);
     return () => window.removeEventListener('xmlpatch-pretarget', handlePretarget);
   }, []);
@@ -3573,6 +3584,8 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
               workspace={workspace}
               setWorkspace={setWorkspace}
               saveCheckpoint={saveCheckpoint}
+              pendingPretarget={pendingXmlPatchPretarget}
+              onConsumePretarget={clearPendingXmlPatchPretarget}
               readWorkspaceBinding={() => ({
                 workspaceId: selectedWorkspaceId(),
                 revision: workspaceRevisionRef.current,
