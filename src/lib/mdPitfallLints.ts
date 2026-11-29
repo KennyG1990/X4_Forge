@@ -286,12 +286,23 @@ interface MdAvailabilityFile {
   cues: Readonly<Record<string, MdAvailabilityCue>>;
   actions: Readonly<Record<string, MdAvailabilityAction>>;
 }
+export interface MdResolvedIncludeLibrary {
+  readonly file: string;
+  readonly script: string;
+  readonly actionsNodeKey: string;
+}
+export interface MdProjectRemovals {
+  readonly variables: readonly string[];
+  readonly hasDynamicOrOpaqueRemoval: boolean;
+}
 /** Immutable source facts only. Each lint call owns its separate forward-flow state. */
 export interface MdVariableAvailabilityContext {
   readonly files: Readonly<Record<string, MdAvailabilityFile>>;
   readonly authority: Readonly<Record<string, MdAvailabilityAuthority>>;
   readonly global: MdAvailabilityAuthority;
   readonly scope: { readonly eligibleCues: number; readonly skippedCues: number; readonly indexedFacts: number; readonly limited: boolean };
+  readonly resolvedLibraries?: Readonly<Record<string, MdResolvedIncludeLibrary>>;
+  readonly projectRemovals?: MdProjectRemovals;
 }
 
 const availabilityRecord = <T>(): Record<string, T> => Object.create(null) as Record<string, T>;
@@ -302,6 +313,7 @@ const availabilityOtherBlock = (index: MdAvailabilityBlocks | undefined, block: 
 
 const availabilityPath = (value: string) => value.replace(/\\/g, '/');
 const availabilityNode = (node: Element) => `${node.lineNumber ?? 0}:${node.columnNumber ?? 0}:${node.tagName}`;
+const directId = (script: string, cue: string) => JSON.stringify([script, cue]);
 function availabilityCueKey(cue: Element): string {
   const names: string[] = [];
   for (let node: Element | null = cue; node; node = node.parentElement) {
@@ -604,7 +616,6 @@ export function buildMdVariableAvailabilityContext(
   const parsed: Parsed[] = [], scripts = new Map<string, Parsed[]>(), writers: Writer[] = [], opaque: Opaque[] = [];
   const paths = new Set<string>();
   const lvalues = new Set(['lvalueexpression', 'lvaluename', 'groupname', 'countresult']);
-  const directId = (script: string, cue: string) => JSON.stringify([script, cue]);
   const primitive = new Set(['set_value', 'remove_value', 'debug_text', 'do_if', 'do_else', 'do_elseif', 'append_to_list', 'append_list_elements']);
   const maxFacts = 131072;
   const maxDerivedFacts = 262144;
@@ -679,6 +690,7 @@ export function buildMdVariableAvailabilityContext(
   }
   const hasOmissions = Boolean(omissions.paths.length || omissions.additionalCount);
   const valueReturningLibraries = new Set<string>();
+  const resolvedLibraries = availabilityRecord<MdResolvedIncludeLibrary>();
   if (!hasOmissions && !limited) {
     for (const [scriptName, group] of scripts) {
       if (group.length !== 1) continue;
@@ -695,15 +707,46 @@ export function buildMdVariableAvailabilityContext(
       for (const [libName, defs] of namedCallables) {
         if (defs.length !== 1) continue;
         const lib = defs[0];
-        if (lib.tagName !== 'library' || lib.getAttribute('purpose') !== 'run_actions') continue;
-        if (Array.from(lib.children).some(c => !c.namespaceURI && c.tagName === 'delay')) continue;
-        const actionBlocks = Array.from(lib.children).filter(c => !c.namespaceURI && c.tagName === 'actions');
-        if (actionBlocks.length === 1 && doesLibraryGuaranteeReturnValue(actionBlocks[0])) {
-          valueReturningLibraries.add(directId(scriptName, libName));
+        if (lib.tagName !== 'library' || lib.namespaceURI) continue;
+        const libChildren = Array.from(lib.children);
+        if (libChildren.some(c => !c.namespaceURI && c.tagName === 'delay')) continue;
+        const actionBlocks = libChildren.filter(c => !c.namespaceURI && c.tagName === 'actions');
+        if (actionBlocks.length !== 1) continue;
+        const purpose = lib.getAttribute('purpose');
+        if (purpose === 'run_actions') {
+          if (doesLibraryGuaranteeReturnValue(actionBlocks[0])) {
+            valueReturningLibraries.add(directId(scriptName, libName));
+          }
+        } else if ((!purpose || purpose === 'include_actions')
+          && !libChildren.some(c => !c.namespaceURI && (c.tagName === 'conditions' || c.tagName === 'cues' || c.tagName === 'params'))) {
+          resolvedLibraries[directId(scriptName, libName)] = {
+            file: group[0].file,
+            script: scriptName,
+            actionsNodeKey: availabilityNode(actionBlocks[0]),
+          };
         }
       }
     }
   }
+  const removedProjectVariables = new Set<string>();
+  let hasDynamicOrOpaqueRemoval = hasOmissions;
+  if (!limited && !hasOmissions) {
+    for (const file of parsed) {
+      for (const node of Array.from(file.root.getElementsByTagName('remove_value'))) {
+        if (node.namespaceURI) { hasDynamicOrOpaqueRemoval = true; continue; }
+        const removeRaw = node.getAttribute('name')?.trim() || '';
+        if (!removeRaw) { hasDynamicOrOpaqueRemoval = true; continue; }
+        if (isSubMemberDestination(removeRaw)) continue;
+        const removedVar = LOCAL_VARIABLE.exec(removeRaw)?.[1] ?? /\.(\$[A-Za-z_]\w*)$/.exec(removeRaw)?.[1];
+        if (removedVar) removedProjectVariables.add(removedVar);
+        else hasDynamicOrOpaqueRemoval = true;
+      }
+    }
+  }
+  const projectRemovals: MdProjectRemovals = {
+    variables: [...removedProjectVariables].sort(),
+    hasDynamicOrOpaqueRemoval: hasDynamicOrOpaqueRemoval || limited,
+  };
   const destination = (raw: string, cue: Cue | undefined): MdAvailabilityDestination => {
     const value = raw.trim();
     const local = LOCAL_VARIABLE.exec(value);
@@ -832,7 +875,8 @@ export function buildMdVariableAvailabilityContext(
   }).sort((a, b) => compare(a.filePath, b.filePath));
   const limitResult = () => ({ context: { files: availabilityRecord<MdAvailabilityFile>(), authority: availabilityRecord<MdAvailabilityAuthority>(),
     global: emptyAuthority(), scope: { eligibleCues: 0, skippedCues: parsed.reduce((count, file) => count + file.cues.length, 0),
-      indexedFacts: Math.min(derivedFacts, maxDerivedFacts), limited: true } }, coverageGaps: coverage(), inputGaps: coverage(true) });
+      indexedFacts: Math.min(derivedFacts, maxDerivedFacts), limited: true },
+    projectRemovals: { variables: [], hasDynamicOrOpaqueRemoval: true } }, coverageGaps: coverage(), inputGaps: coverage(true) });
   if (limited) return limitResult();
   const index = (target: string | undefined, variable: string | undefined, kind: 'writers' | 'opaque', block: string | undefined, order: number, file: string) => {
     let owner = global;
@@ -872,7 +916,7 @@ export function buildMdVariableAvailabilityContext(
     result[file.file] = { source: file.source, cues, actions };
   }
   if (limited) return limitResult();
-  return { context: { files: result, authority, global, scope: { eligibleCues, skippedCues, indexedFacts: derivedFacts, limited: false } }, coverageGaps: coverage(), inputGaps: coverage(true) };
+  return { context: { files: result, authority, global, scope: { eligibleCues, skippedCues, indexedFacts: derivedFacts, limited: false }, resolvedLibraries, projectRemovals }, coverageGaps: coverage(), inputGaps: coverage(true) };
 }
 
 function isPlainVariableCue(cue: Element, root: Element): boolean {
@@ -899,6 +943,47 @@ function onlyVariableLogs(branch: Element | undefined): boolean {
     .every(action => action.tagName === 'debug_text' && !action.namespaceURI && !action.children.length);
 }
 
+function resolveCueNamespaceOwner(cue: Element, root: Element): Element | null {
+  let owner: Element | null = null;
+  for (let current: Element | null = cue; current;) {
+    const parent = current.parentElement;
+    const namespace = current.getAttribute('namespace');
+    if (current.tagName !== 'cue' || current.namespaceURI || current.hasAttribute('ref')
+      || (namespace !== null && !['default', 'this', 'static'].includes(namespace))
+      || parent?.tagName !== 'cues' || parent.namespaceURI) return null;
+    if (!owner && (namespace === 'this' || namespace === 'static' || parent.parentElement === root)) {
+      owner = current;
+    }
+    if (parent.parentElement === root) return owner;
+    current = parent.parentElement;
+  }
+  return null;
+}
+
+function extractConditionGuaranteedVars(cue: Element): string[] {
+  const out = new Set<string>();
+  const walk = (container: Element) => {
+    for (const child of Array.from(container.children)) {
+      if (child.namespaceURI) continue;
+      const negate = (child.getAttribute('negate') ?? '').trim().toLowerCase();
+      if (negate && negate !== 'false' && negate !== '0') continue;
+      if (child.tagName === 'check_all') {
+        if (hasOnlyAttributes(child, ['comment', 'negate'])) walk(child);
+      } else if (child.tagName === 'check_value') {
+        if (hasOnlyAttributes(child, ['value', 'comment', 'negate'])) {
+          for (const v of extractGuaranteedExistenceVars(child.getAttribute('value') ?? '')) out.add(v);
+        }
+      }
+    }
+  };
+  for (const condEl of Array.from(cue.children)) {
+    if (!condEl.namespaceURI && condEl.tagName === 'conditions' && hasOnlyAttributes(condEl, ['comment'])) {
+      walk(condEl);
+    }
+  }
+  return [...out];
+}
+
 function lintLocalVariableReads(root: Element, source: string, filePath?: string, leadingBom = false,
   availability?: MdAvailabilityFile, projectAvailability?: MdVariableAvailabilityContext, initialStateGaps?: ValidationCoverageGap[]): MdPitfallFinding[] {
   if (root.namespaceURI) return [];
@@ -908,8 +993,64 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
   type InitialFlow = { facts: Map<string, InitialValue>; potential: boolean };
   let activeCue: MdAvailabilityCue | undefined;
   let isolatedLibraryFrame = false;
+  let emitReports = true;
+  let currentScript = root.getAttribute('name')?.trim() || '';
+  let currentActionsMap = availability?.actions;
+  const includeStack = new Set<string>();
+  const projectRemovedVars = new Set(projectAvailability?.projectRemovals?.variables ?? []);
+  const libraryActionsCache = new Map<string, Map<string, Element>>();
+  const indexLibraryActions = (docRoot: Element): Map<string, Element> => {
+    const map = new Map<string, Element>();
+    for (const lib of Array.from(docRoot.getElementsByTagName('library'))) {
+      if (lib.namespaceURI) continue;
+      for (const child of Array.from(lib.children)) {
+        if (!child.namespaceURI && child.tagName === 'actions') map.set(availabilityNode(child), child);
+      }
+    }
+    return map;
+  };
+  const getIncludedLibraryActions = (lib: MdResolvedIncludeLibrary): Element | undefined => {
+    let map = libraryActionsCache.get(lib.file);
+    if (!map) {
+      const targetFile = availabilityOwn(projectAvailability?.files, lib.file);
+      if (targetFile && availability && targetFile.source === availability.source
+        && (!filePath || lib.file === availabilityPath(filePath))) {
+        map = indexLibraryActions(root);
+      } else {
+        const src = targetFile?.source;
+        if (!src) {
+          map = new Map();
+        } else {
+          let bad = false;
+          try {
+            const xml = normalizeLineEndings(src.replace(/^\uFEFF/, ''));
+            assertXmlInputWithinLimits(xml);
+            const parsedDoc = new DOMParser({ onError: () => { bad = true; } }).parseFromString(xml, 'text/xml').documentElement;
+            map = !bad && parsedDoc ? indexLibraryActions(parsedDoc) : new Map();
+          } catch {
+            map = new Map();
+          }
+        }
+      }
+      libraryActionsCache.set(lib.file, map);
+    }
+    return map.get(lib.actionsNodeKey);
+  };
   const invalidatesLocalFlow = (tagName: string) =>
     (isolatedLibraryFrame ? INLINE_CALLER_SCOPE_ACTIONS : OPAQUE_OR_INLINE_ACTIONS).has(tagName);
+  const resolveIncludedLibrary = (action: Element, scriptName: string): { id: string; lib: MdResolvedIncludeLibrary; actions: Element } | undefined => {
+    if (!projectAvailability?.resolvedLibraries || action.namespaceURI || action.children.length
+      || !hasOnlyAttributes(action, ['ref', 'comment', 'chance'])) return undefined;
+    const refMatch = /^(?:md\.([A-Za-z_]\w*)\.)?([A-Za-z_]\w*)$/.exec(action.getAttribute('ref')?.trim() ?? '');
+    if (!refMatch) return undefined;
+    const targetScript = refMatch[1] ?? scriptName;
+    if (!targetScript) return undefined;
+    const id = directId(targetScript, refMatch[2]);
+    const lib = availabilityOwn(projectAvailability.resolvedLibraries, id);
+    if (!lib) return undefined;
+    const actions = getIncludedLibraryActions(lib);
+    return actions ? { id, lib, actions } : undefined;
+  };
   const activeAuthority = () => activeCue ? availabilityOwn(projectAvailability?.authority, activeCue.namespace) : undefined;
   const initialValue = (flow: InitialFlow, variable: string): InitialValue => {
     const established = flow.facts.get(variable);
@@ -929,7 +1070,7 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
     return { line, column: leadingBom && line === 1 && column ? column + 1 : column };
   };
   const unavailableRead = (attribute: Attr, variable: string, offset: number, selfOrdering = false) => {
-    if (!initialStateGaps || !availability) return;
+    if (!emitReports || !initialStateGaps || !availability) return;
     gapCount++;
     if (gapCount > MAX_INITIAL_STATE_READ_GAPS) return;
     const reason = selfOrdering ? MD_INITIAL_STATE_REASONS.self_update_order
@@ -940,7 +1081,7 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
     : action.tagName === 'set_value' ? action.getAttributeNode('exact')
       : action.tagName === 'debug_text' && !action.hasAttribute('chance') ? action.getAttributeNode('text') : null;
   const inspectUnmodeled = (scope: Element) => {
-    if (!initialStateGaps || !availability) return;
+    if (!emitReports || !initialStateGaps || !availability) return;
     for (const action of [scope, ...Array.from(scope.getElementsByTagName('*'))]) {
       const attr = readAttribute(action);
       if (!attr) continue;
@@ -962,11 +1103,25 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
     }
     return out;
   };
-  const collectLoopInvalidations = (loopEl: Element): { clearAll: boolean; removed: Set<string> } => {
+  const collectLoopInvalidations = (loopEl: Element, scriptName = currentScript, depth = 0): { clearAll: boolean; removed: Set<string> } => {
     const removed = new Set<string>();
     let clearAll = false;
     for (const node of Array.from(loopEl.getElementsByTagName('*'))) {
-      if (node.namespaceURI || invalidatesLocalFlow(node.tagName)) {
+      if (node.namespaceURI) { clearAll = true; break; }
+      if (node.tagName === 'include_actions') {
+        const resolved = depth < 4 ? resolveIncludedLibrary(node, scriptName) : undefined;
+        if (!resolved || includeStack.has(resolved.id)) { clearAll = true; break; }
+        includeStack.add(resolved.id);
+        try {
+          const inner = collectLoopInvalidations(resolved.actions, resolved.lib.script, depth + 1);
+          if (inner.clearAll) { clearAll = true; break; }
+          for (const v of inner.removed) removed.add(v);
+        } finally {
+          includeStack.delete(resolved.id);
+        }
+        continue;
+      }
+      if (invalidatesLocalFlow(node.tagName)) {
         clearAll = true;
         break;
       }
@@ -993,7 +1148,7 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
   }
   function initialAction(action: Element, flow: InitialFlow | undefined, absent: Map<string, AbsenceReason>) {
     if (!flow) return;
-    const fact = availabilityOwn(availability?.actions, availabilityNode(action));
+    const fact = availabilityOwn(currentActionsMap, availabilityNode(action));
     if (!fact || fact.opaque || action.children.length) {
       const ownAttr = !action.namespaceURI ? readAttribute(action) : null;
       if (ownAttr) {
@@ -1063,6 +1218,7 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
           continue;
         }
         if (state.kind !== 'potential') continue;
+        if (!emitReports) continue;
         const writer = availabilityOwn(activeAuthority()?.variables, variable);
         const later = (availabilityOwn(writer?.writers.last, activeCue?.block ?? '') ?? -1) > fact.order;
         const explanation = state.joined ? 'Modeled branches do not guarantee an earlier initialization'
@@ -1270,6 +1426,41 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
         continue;
       }
 
+      if (action.tagName === 'include_actions' && depth < MAX_VARIABLE_BRANCH_DEPTH && initial) {
+        const resolved = includeStack.size < 4 ? resolveIncludedLibrary(action, currentScript) : undefined;
+        if (resolved && !includeStack.has(resolved.id)) {
+          const prePresent = copyPresentFacts(initial.facts);
+          const prevEmit = emitReports;
+          const prevCue = activeCue;
+          const prevScript = currentScript;
+          const prevActions = currentActionsMap;
+          const prevIsolated = isolatedLibraryFrame;
+          emitReports = false;
+          activeCue = undefined;
+          currentScript = resolved.lib.script;
+          currentActionsMap = availabilityOwn(projectAvailability?.files, resolved.lib.file)?.actions;
+          isolatedLibraryFrame = false;
+          includeStack.add(resolved.id);
+          let simFacts: Map<string, InitialValue>;
+          try {
+            const simInitial: InitialFlow = { facts: copyPresentFacts(prePresent), potential: false };
+            scanActions(resolved.actions, new Map(), undefined, depth + 1, simInitial, false);
+            simFacts = simInitial.facts;
+          } finally {
+            includeStack.delete(resolved.id);
+            emitReports = prevEmit;
+            activeCue = prevCue;
+            currentScript = prevScript;
+            currentActionsMap = prevActions;
+            isolatedLibraryFrame = prevIsolated;
+          }
+          initial.facts = action.hasAttribute('chance') ? intersectPresentFacts([prePresent, simFacts]) : simFacts;
+          initial.potential = false;
+          absent.clear();
+          continue;
+        }
+      }
+
       initialAction(action, initial, absent);
       const assignment = action.tagName === 'set_value' ? name : undefined;
       const log = action.tagName === 'debug_text';
@@ -1281,7 +1472,7 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
         || action.getAttribute('operation') === 'set' && hasOnlyAttributes(action, ['name', 'exact', 'operation', 'comment']));
       const unconditionalLog = log && !action.hasAttribute('chance');
       const attribute = plainAssignment ? action.getAttributeNode('exact') : unconditionalLog ? action.getAttributeNode('text') : null;
-      if (allowAbsence && attribute && absent.size) {
+      if (emitReports && allowAbsence && attribute && absent.size) {
         for (const { variable, offset } of strictLocalReads(attribute.value)) {
           const reason = absent.get(variable);
           if (!reason) continue;
@@ -1304,17 +1495,82 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
     return scanActionList(Array.from(container.children), absent, cue, depth, initial, allowAbsence);
   }
 
+  type OwnerSafetyInfo = { safe: boolean; removedVars: Set<string> };
+  const ownerSafetyCache = new Map<Element, OwnerSafetyInfo>();
+  const getOwnerSafety = (owner: Element): OwnerSafetyInfo => {
+    const cached = ownerSafetyCache.get(owner);
+    if (cached) return cached;
+    const removedVars = new Set<string>();
+    let safe = !projectAvailability?.projectRemovals?.hasDynamicOrOpaqueRemoval;
+    const visitedLibs = new Set<string>();
+    const inspectSubtree = (el: Element, scriptName: string, depth: number) => {
+      if (!safe) return;
+      for (const node of [el, ...Array.from(el.getElementsByTagName('*'))]) {
+        if (node.namespaceURI || node.tagName === 'patch' || (node.tagName === 'cue' && node.hasAttribute('version'))) {
+          safe = false;
+          return;
+        }
+        if (node.tagName === 'include_actions') {
+          const resolved = depth < 4 ? resolveIncludedLibrary(node, scriptName) : undefined;
+          if (!resolved || visitedLibs.has(resolved.id)) {
+            safe = false;
+            return;
+          }
+          visitedLibs.add(resolved.id);
+          inspectSubtree(resolved.actions, resolved.lib.script, depth + 1);
+          visitedLibs.delete(resolved.id);
+          if (!safe) return;
+        } else if (node.tagName === 'remove_value') {
+          const removeRaw = node.getAttribute('name')?.trim() || '';
+          if (!removeRaw) { safe = false; return; }
+          if (isSubMemberDestination(removeRaw)) continue;
+          const v = LOCAL_VARIABLE.exec(removeRaw)?.[1] ?? /\.(\$[A-Za-z_]\w*)$/.exec(removeRaw)?.[1];
+          if (v) removedVars.add(v);
+          else { safe = false; return; }
+        }
+      }
+    };
+    inspectSubtree(owner, currentScript, 0);
+    const info = { safe, removedVars };
+    ownerSafetyCache.set(owner, info);
+    return info;
+  };
+  const exitPresentByCue = new Map<Element, Set<string>>();
+
   for (const cue of Array.from(root.getElementsByTagName('cue'))) {
     isolatedLibraryFrame = false;
     const actions = Array.from(cue.children).find(child => !child.namespaceURI && child.tagName === 'actions');
+    const entryPresent = new Set<string>(extractConditionGuaranteedVars(cue));
+    const owner = resolveCueNamespaceOwner(cue, root);
+    if (owner && owner !== cue && projectAvailability) {
+      const ownerInfo = getOwnerSafety(owner);
+      if (ownerInfo.safe) {
+        for (let anc = cue.parentElement?.parentElement; anc; anc = anc.parentElement?.parentElement) {
+          const ancVars = exitPresentByCue.get(anc);
+          if (ancVars) {
+            for (const v of ancVars) {
+              if (!ownerInfo.removedVars.has(v) && !projectRemovedVars.has(v)) entryPresent.add(v);
+            }
+          }
+          if (anc === owner) break;
+        }
+      }
+    }
     if (!isPlainVariableCue(cue, root)) {
       if (actions) {
         if (initialStateGaps && availability) {
           activeCue = undefined;
-          scanActions(actions, new Map(), enclosingNamedCue(actions), 0, { facts: new Map(), potential: false }, false);
+          const initial: InitialFlow = { facts: new Map(), potential: false };
+          for (const v of entryPresent) initial.facts.set(v, { kind: 'present' });
+          scanActions(actions, new Map(), enclosingNamedCue(actions), 0, initial, false);
+          const post = new Set<string>();
+          for (const [k, val] of initial.facts) if (val.kind === 'present') post.add(k);
+          exitPresentByCue.set(cue, post);
         } else {
           inspectUnmodeled(actions);
         }
+      } else {
+        exitPresentByCue.set(cue, entryPresent);
       }
       continue;
     }
@@ -1322,8 +1578,18 @@ function lintLocalVariableReads(root: Element, source: string, filePath?: string
     activeCue = availabilityOwn(availability?.cues, availabilityCueKey(cue));
     const initial = activeCue ? { facts: new Map<string, InitialValue>(), potential: !activeCue.unavailable }
       : availability ? { facts: new Map<string, InitialValue>(), potential: false } : undefined;
+    if (initial) {
+      for (const v of entryPresent) initial.facts.set(v, { kind: 'present' });
+    }
     if (!initial && actions) inspectUnmodeled(actions);
     scanActions(actions, new Map(), enclosingNamedCue(actions ?? cue), 0, initial, true);
+    if (initial) {
+      const post = new Set<string>();
+      for (const [k, val] of initial.facts) if (val.kind === 'present') post.add(k);
+      exitPresentByCue.set(cue, post);
+    } else if (!actions) {
+      exitPresentByCue.set(cue, entryPresent);
+    }
   }
   if (initialStateGaps && availability) {
     activeCue = undefined;
@@ -3418,6 +3684,62 @@ export function runMdPitfallSelftest(): {
     && unit96NoSchemaGaps.some(g => g.reason.includes('$SafePos'))
     && unit96NoSchemaGaps.some(g => g.reason.includes('$ClampA')),
     { unit96Gaps, builtGaps: unit96Built.coverageGaps, unit96NoSchemaGaps });
+
+  const unit98CrossXml = '<mdscript name="Unit98Shared"><cues>'
+    + '<library name="CrossInc" purpose="include_actions"><actions>'
+    + '<set_value name="$CrossInc" exact="1"/>'
+    + '</actions></library>'
+    + '<library name="ChanceInc" purpose="include_actions"><actions>'
+    + '<set_value name="$ChanceIncVar" exact="2"/>'
+    + '</actions></library>'
+    + '</cues></mdscript>';
+  const unit98Xml = '<mdscript name="Unit98Probe"><cues>'
+    + '<library name="LocalInc" purpose="include_actions"><actions><set_value name="$FromInc" exact="1"/></actions></library>'
+    + '<library name="LoopSafeInc" purpose="include_actions"><actions><set_value name="$InLoopInc" exact="1"/></actions></library>'
+    + '<cue name="ParentInst" instantiate="true" namespace="this">'
+    + '<conditions><event_game_started/><check_value value="$Guarded? and $Guarded gt 0"/><check_all><check_value value="@$DeepGuard.exists"/></check_all><check_any><check_value value="$AnyOnly?"/></check_any><check_value value="$Negated?" negate="true"/></conditions>'
+    + '<actions>'
+    + '<set_value name="$OfferObject" exact="1"/><set_value name="$job" exact="2"/><set_value name="$ParentOnly" exact="3"/>'
+    + '<debug_text text="$Guarded"/><debug_text text="$DeepGuard"/><debug_text text="$AnyOnly"/><debug_text text="$Negated"/>'
+    + '<set_value name="$BeforeInc" exact="1"/>'
+    + '<include_actions ref="LocalInc"/><debug_text text="$BeforeInc"/><debug_text text="$FromInc"/>'
+    + '<do_all counter="$k" exact="2"><include_actions ref="LoopSafeInc"/><debug_text text="$BeforeInc"/></do_all>'
+    + '<include_actions ref="md.Unit98Shared.CrossInc"/><debug_text text="$CrossInc"/>'
+    + '<set_value name="$ChanceKeep" exact="1"/><include_actions ref="md.Unit98Shared.ChanceInc" chance="50"/><debug_text text="$ChanceKeep"/><debug_text text="$ChanceIncVar"/>'
+    + '</actions>'
+    + '<cues>'
+    + '<cue name="ChildInherited"><actions><debug_text text="$OfferObject"/></actions>'
+    + '<cues><cue name="GrandChildInherited"><actions><debug_text text="$job"/></actions></cue></cues>'
+    + '</cue>'
+    + '<cue name="ChildFreshNs" namespace="this"><actions><debug_text text="$ParentOnly"/></actions></cue>'
+    + '</cues>'
+    + '</cue>'
+    + '<cue name="UnresolvedIncCue" instantiate="true" namespace="this"><conditions><event_game_started/></conditions><actions>'
+    + '<set_value name="$DropUnresolvedInc" exact="1"/><include_actions ref="MissingLib"/><debug_text text="$DropUnresolvedInc"/>'
+    + '</actions></cue>'
+    + '<cue name="PatchedParent" version="2" instantiate="true" namespace="this"><conditions><event_game_started/></conditions><actions><set_value name="$PatchedVar" exact="1"/></actions>'
+    + '<patch sinceversion="2"><debug_text text="$PatchedVar"/></patch>'
+    + '<cues><cue name="PatchedChild"><actions><debug_text text="$PatchedVar"/></actions></cue></cues>'
+    + '</cue>'
+    + '<cue name="RemovalParent" instantiate="true" namespace="this"><conditions><event_game_started/></conditions><actions><set_value name="$ClearedBySibling" exact="1"/><set_value name="$SurvivesRemoval" exact="2"/></actions>'
+    + '<cues>'
+    + '<cue name="SiblingRemover"><actions><remove_value name="$ClearedBySibling"/></actions></cue>'
+    + '<cue name="SiblingReader"><actions><debug_text text="$SurvivesRemoval"/><debug_text text="$ClearedBySibling"/></actions></cue>'
+    + '</cues>'
+    + '</cue>'
+    + '</cues></mdscript>';
+  const unit98Built = buildMdVariableAvailabilityContext([
+    { path: 'md/unit98shared.xml', content: unit98CrossXml },
+    { path: 'md/unit98.xml', content: unit98Xml },
+  ], unit96Schema);
+  const unit98Gaps: ValidationCoverageGap[] = [];
+  const unit98Rows = lintMdPitfalls(unit98Xml, { filePath: 'md/unit98.xml', variableAvailability: JSON.parse(JSON.stringify(unit98Built.context)), initialStateGaps: unit98Gaps });
+  ok('unit 98: inherited sub-cues, condition existence guards, and resolved include_actions remain sound across positive and negative controls',
+    unit98Rows.filter(f => f.code.startsWith('md_pitfall.variable_')).length === 0
+    && unit98Gaps.length === 7
+    && !['$Guarded', '$DeepGuard', '$BeforeInc', '$FromInc', '$CrossInc', '$ChanceKeep', '$OfferObject', '$job', '$SurvivesRemoval'].some(v => unit98Gaps.some(g => g.reason.includes(v)))
+    && ['$AnyOnly', '$Negated', '$ChanceIncVar', '$DropUnresolvedInc', '$ParentOnly', '$PatchedVar', '$ClearedBySibling'].every(v => unit98Gaps.some(g => g.reason.includes(v))),
+    { unit98Gaps, unit98Rows });
   const triggerRules = (cues: string) => lintMdPitfalls(`<mdscript name="Trigger"><cues>\n${cues}\n</cues></mdscript>`,
     { filePath: 'md/trigger.xml' }).filter(f => f.code === 'md_pitfall.no_event_condition' || f.code === 'md_pitfall.illegal_instantiate');
   const triggerCue = (attributes = '', body = '<check_value value="true"/>') =>
