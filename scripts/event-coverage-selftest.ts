@@ -959,4 +959,149 @@ check('same-file-lexical-payload-bindings-avoid-name-shadow-poisoning', () => {
   assert.equal(missing[0].severity, 'error');
 });
 
+check('registration-protected-pcall-and-wrapper-returns', () => {
+  const lua = `local EVENTS = { "ForgeLab.e1", "ForgeLab.e2" }
+local alias = RegisterEvent
+local function wrap(ev, fn) return pcall(RegisterEvent, ev, fn) end
+local function directReturnWrap(ev, fn) return RegisterEvent(ev, fn) end
+pcall(RegisterEvent, "ForgeLab.a", function() end)
+pcall(alias, "ForgeLab.b", function() end)
+wrap("ForgeLab.c", function() end)
+pcall(wrap, "ForgeLab.d", function() end)
+directReturnWrap("ForgeLab.f", function() end)
+for _, ev in ipairs(EVENTS) do pcall(RegisterEvent, ev, function() end) end`;
+  const okRes = raiseProject(lua, ['ForgeLab.a', 'ForgeLab.b', 'ForgeLab.c', 'ForgeLab.d', 'ForgeLab.e1', 'ForgeLab.e2', 'ForgeLab.f']);
+  assert.equal(okRes.summary.luaRegistrationUnavailable, 0);
+  assert.equal(okRes.summary.mdLuaMissingRegisters, 0);
+
+  const missing = raiseProject(lua, ['ForgeLab.a', 'ForgeLab.absent']);
+  assert.equal(missing.summary.luaRegistrationUnavailable, 0);
+  assert.equal(missing.summary.mdLuaMissingRegisters, 1);
+  assert.equal(missing.mdLua.missingRegisters[0]?.event, 'ForgeLab.absent');
+
+  const unverified = [
+    'local pcall = customPcall; pcall(RegisterEvent, "ForgeLab.a", function() end)',
+    'pcall(RegisterEvent, dynEv, function() end)',
+    'Queue(RegisterEvent, "ForgeLab.a", function() end)',
+    'local t = { r = RegisterEvent }',
+    'local function esc() return RegisterEvent end',
+    'local function mutWrap(ev, fn) return pcall(RegisterEvent, dyn(ev), fn) end; mutWrap("ForgeLab.a", function() end)',
+  ];
+  for (const badLua of unverified) {
+    const res = raiseProject(badLua, ['ForgeLab.a']);
+    assert.equal(res.summary.luaRegistrationUnavailable, 1, badLua);
+    assert.ok(res.findings.some(f => f.code === 'md_lua.registration_verification_gap'), badLua);
+  }
+});
+
+check('registration-and-emit-isolated-runtime-chunk-setfenv', () => {
+  const chunkBase = `local A = {}
+local function run(code)
+  local fn, err = (loadstring or load)(code)
+  if not fn then return false end
+  if setfenv then setfenv(fn, setmetatable({ A = A }, { __index = _G })) end
+  return pcall(fn)
+end
+RegisterEvent("ForgeLab.a", function() end)
+pcall(AddUITriggeredEvent, "ForgeLab", "probe", {})`;
+  const okRes = raiseProject(chunkBase, ['ForgeLab.a']);
+  assert.equal(okRes.summary.luaRegistrationUnavailable, 0);
+  assert.equal(okRes.summary.mdLuaMissingRegisters, 0);
+  assert.equal(okRes.summary.luaEmitUnverified, 0);
+  assert.equal(okRes.mdLua.emitCoverage.exact, 1);
+
+  const badCases = [
+    chunkBase.replace('setfenv(fn,', 'setfenv(1,'),
+    chunkBase.replace('setfenv(fn,', 'setfenv(0,'),
+    'local function astFn() end\nsetfenv(astFn, {})\nRegisterEvent("ForgeLab.a", function() end)\npcall(AddUITriggeredEvent, "ForgeLab", "probe", {})',
+    chunkBase.replace('if not fn then return false end', 'fn = 1'),
+    'loadstring = customLoad\n' + chunkBase,
+  ];
+  for (const badLua of badCases) {
+    const res = raiseProject(badLua, ['ForgeLab.a']);
+    assert.equal(res.summary.luaRegistrationUnavailable, 1, badLua);
+    assert.ok(res.mdLua.emitCoverage.files.some(f => f.reasons.includes('ambiguous-callee')), badLua);
+  }
+});
+
+check('registration-transparent-global-decorator-and-cross-file-member-guard', () => {
+  const localDec = `local function wrap(fn) return fn end
+local orig = RegisterEvent
+RegisterEvent = function(name, fn, ...)
+  if type(fn) == "function" then fn = wrap(fn) end
+  return orig(name, fn, ...)
+end
+orig("ForgeLab.a", function() end)
+RegisterEvent("ForgeLab.b", function() end)`;
+  const localRes = raiseProject(localDec, ['ForgeLab.a', 'ForgeLab.b']);
+  assert.equal(localRes.summary.luaRegistrationUnavailable, 0);
+  assert.equal(localRes.summary.mdLuaMissingRegisters, 0);
+
+  const tableDec = `AI = AI or {}
+local H = AI._health or { guarded = 0 }
+AI._health = H
+local function isMod(n) return type(n) == "string" end
+if not H.installed then
+  H.installed = true
+  if type(RegisterEvent) == "function" then
+    H.origRegister = RegisterEvent
+    RegisterEvent = function(name, fn, ...)
+      if isMod(name) and type(fn) == "function" and name ~= "ForgeLab.a" then
+        H.guarded = H.guarded + 1
+        fn = function(...) return fn end
+      end
+      return H.origRegister(name, fn, ...)
+    end
+  end
+end
+if H.origRegister then
+  H.origRegister("ForgeLab.a", function() end)
+  RegisterEvent("ForgeLab.b", function() end)
+end`;
+  const tableOk = raiseProject(tableDec, ['ForgeLab.a', 'ForgeLab.b']);
+  assert.equal(tableOk.summary.luaRegistrationUnavailable, 0);
+  assert.equal(tableOk.summary.mdLuaMissingRegisters, 0);
+
+  const tableMissing = raiseProject(tableDec, ['ForgeLab.a', 'ForgeLab.b', 'ForgeLab.missing']);
+  assert.equal(tableMissing.summary.luaRegistrationUnavailable, 0);
+  assert.equal(tableMissing.summary.mdLuaMissingRegisters, 1);
+  assert.equal(tableMissing.mdLua.missingRegisters[0]?.event, 'ForgeLab.missing');
+
+  const negSingleFile = [
+    localDec.replace('fn = wrap(fn)', 'name = "ForgeLab.other"'),
+    localDec.replace('if type(fn) == "function" then fn = wrap(fn) end', 'if skip then return end'),
+    tableDec.replace('H.installed = true', 'H[dynKey] = 1'),
+  ];
+  for (const negLua of negSingleFile) {
+    const res = raiseProject(negLua, ['ForgeLab.a']);
+    assert.equal(res.summary.luaRegistrationUnavailable, 1, negLua);
+  }
+
+  const withExtraLua = (otherLua: string) => {
+    const p = project(tableDec);
+    p.files.push({ path: 'ui/other.lua', kind: 'lua', content: otherLua });
+    p.files.push({ path: 'md/raises.xml', kind: 'md', content: '<mdscript name="Raises"><cues><cue name="R"><actions><raise_lua_event name="\'ForgeLab.a\'"/></actions></cue></cues></mdscript>' });
+    return validateProjectCrossFile(p);
+  };
+  assert.ok(withExtraLua('Other = {}\nOther.origRegister = function() end').summary.luaRegistrationUnavailable >= 1);
+  assert.ok(withExtraLua('local o = RegisterEvent\nRegisterEvent = function(n, f) return o(n, f) end').summary.luaRegistrationUnavailable >= 1);
+});
+
+check('registration-global-clobber-and-value-escape-without-calls', () => {
+  for (const clobber of [
+    '_G.RegisterEvent = function() end',
+    'RegisterEvent = customReg',
+    'rawset(_G, "RegisterEvent", function() end)',
+    'local x = RegisterEvent or fallback',
+    'local ok = returnOrCapture(RegisterEvent)',
+  ]) {
+    const p = project(clobber);
+    p.files.push({ path: 'ui/caller.lua', kind: 'lua', content: 'RegisterEvent("ForgeLab.a", function() end)' });
+    p.files.push({ path: 'md/raises.xml', kind: 'md', content: '<mdscript name="Raises"><cues><cue name="R"><actions><raise_lua_event name="\'ForgeLab.a\'"/></actions></cue></cues></mdscript>' });
+    const res = validateProjectCrossFile(p);
+    assert.equal(res.summary.luaRegistrationUnavailable, 1, clobber);
+    assert.equal(res.summary.mdLuaMissingRegisters, 0, clobber);
+  }
+});
+
 console.log(JSON.stringify({pass:true,total:checks.length,checks}));

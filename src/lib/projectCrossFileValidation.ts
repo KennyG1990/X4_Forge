@@ -279,6 +279,8 @@ interface LuaRegistrationParseResult {
   available: boolean;
   detail?: string;
   gap?: boolean;
+  rebindsGlobalRegister?: boolean;
+  decoratorMember?: string;
 }
 
 function buildLuaAnalysisSource(content: string): LuaAnalysisSource {
@@ -371,9 +373,26 @@ interface LuaLexicalScopeIndex {
   jumpFnScopes: Set<LuaAstNode | undefined>;
   reboundGlobals: Set<string>;
   opaqueGlobals: boolean;
+  hasNonChunkSetfenv: boolean;
 }
 
 const LUA_REG_AST_SKIP_KEYS = new Set(['loc', 'range', 'comments', 'tokens', 'globals']);
+
+function isLoadChunkCall(
+  expr: LuaAstNode | undefined,
+  reboundGlobals: ReadonlySet<string>,
+  opaqueGlobals: boolean,
+): boolean {
+  if (opaqueGlobals || expr?.type !== 'CallExpression') return false;
+  const isLoadIdent = (node: LuaAstNode | undefined): boolean => {
+    const name = node?.type === 'Identifier' && node.isLocal === false ? node.name : undefined;
+    return (name === 'loadstring' || name === 'load') && !reboundGlobals.has(name);
+  };
+  const base = expr.base;
+  if (isLoadIdent(base)) return true;
+  return base?.type === 'LogicalExpression' && base.operator === 'or'
+    && isLoadIdent(base.left) && isLoadIdent(base.right);
+}
 
 function collectLuaLexicalScopes(root: LuaAstNode, initialOpaqueGlobals: boolean): LuaLexicalScopeIndex {
   const scopeStack: Map<string, LuaLocalBinding>[] = [new Map()];
@@ -386,6 +405,8 @@ function collectLuaLexicalScopes(root: LuaAstNode, initialOpaqueGlobals: boolean
   const parents = new Map<LuaAstNode, LuaAstNode>();
   const jumpFnScopes = new Set<LuaAstNode | undefined>();
   const reboundGlobals = new Set<string>();
+  const setfenvCalls: LuaAstNode[] = [];
+  const setfenvIdents: LuaAstNode[] = [];
   let opaqueGlobals = initialOpaqueGlobals;
 
   const lookup = (name: string): LuaLocalBinding | undefined => {
@@ -566,7 +587,10 @@ function collectLuaLexicalScopes(root: LuaAstNode, initialOpaqueGlobals: boolean
       case 'CallExpression':
         if (node.base?.isLocal === false) {
           const callee = luaIdentifier(node.base);
-          if (callee === 'setfenv') opaqueGlobals = true;
+          if (callee === 'setfenv'
+            || (callee === 'pcall' && node.arguments?.[0]?.isLocal === false && luaIdentifier(node.arguments[0]) === 'setfenv')) {
+            setfenvCalls.push(node);
+          }
           const rawArgs = callee === 'pcall' && node.arguments?.[0]?.isLocal === false && luaIdentifier(node.arguments[0]) === 'rawset'
             ? node.arguments.slice(1) : callee === 'rawset' ? node.arguments : undefined;
           if (rawArgs?.[0] && isLuaGlobalEnvironment(rawArgs[0])) {
@@ -591,6 +615,8 @@ function collectLuaLexicalScopes(root: LuaAstNode, initialOpaqueGlobals: boolean
             identToBinding.set(node, binding);
             binding.refs.push({ node, parent, grandParent, fnScope });
           }
+        } else if (!node.isLocal && node.name === 'setfenv') {
+          setfenvIdents.push(node);
         }
         return;
       default:
@@ -599,7 +625,43 @@ function collectLuaLexicalScopes(root: LuaAstNode, initialOpaqueGlobals: boolean
   };
 
   visit(root, root, undefined);
-  return { bindings, declToBinding, identToBinding, functions, forLoops, nodeFnScope, parents, jumpFnScopes, reboundGlobals, opaqueGlobals };
+  const isolatedSetfenvCallBases = new Set<LuaAstNode>();
+  const isIsolatedRuntimeChunkSetfenv = (call: LuaAstNode): boolean => {
+    if (opaqueGlobals || reboundGlobals.has('setfenv')) return false;
+    if (call.base?.isLocal !== false || luaIdentifier(call.base) !== 'setfenv') return false;
+    if ((call.arguments?.length ?? 0) !== 2) return false;
+    const fnArg = call.arguments![0];
+    if (fnArg?.type !== 'Identifier' || !fnArg.isLocal) return false;
+    const fnBinding = identToBinding.get(fnArg);
+    if (!fnBinding || fnBinding.kind !== 'local' || fnBinding.writes !== 1) return false;
+    if (!isLoadChunkCall(fnBinding.init, reboundGlobals, opaqueGlobals)) return false;
+    return !fnBinding.declRange || !call.range || fnBinding.declRange[1] < call.range[0];
+  };
+  let hasNonChunkSetfenv = setfenvCalls.some(call => {
+    if (isIsolatedRuntimeChunkSetfenv(call)) {
+      if (call.base) isolatedSetfenvCallBases.add(call.base);
+      return false;
+    }
+    return true;
+  });
+  if (!hasNonChunkSetfenv) {
+    hasNonChunkSetfenv = setfenvIdents.some(id => {
+      if (isolatedSetfenvCallBases.has(id)) return false;
+      const p = parents.get(id);
+      if (p?.type === 'CallExpression' && p.base?.isLocal === false && luaIdentifier(p.base) === 'type' && p.arguments?.length === 1 && p.arguments[0] === id) {
+        return false;
+      }
+      if ((p?.type === 'IfClause' || p?.type === 'ElseifClause') && p.condition === id) return false;
+      if (p?.type === 'UnaryExpression' && p.operator === 'not' && p.argument === id) return false;
+      if (p?.type === 'LogicalExpression' && p.operator === 'and' && p.left === id) return false;
+      return true;
+    });
+  }
+  if (hasNonChunkSetfenv) opaqueGlobals = true;
+  return {
+    bindings, declToBinding, identToBinding, functions, forLoops,
+    nodeFnScope, parents, jumpFnScopes, reboundGlobals, opaqueGlobals, hasNonChunkSetfenv,
+  };
 }
 
 function resolveLuaRegistrationStrings(
@@ -737,6 +799,231 @@ function extractPureIpairsEventList(
   return { elemBinding, values };
 }
 
+const REGISTRATION_UNVERIFIED_DETAIL = 'MD-to-Lua registration wiring is unverified: dynamic arguments, prefix-only matches, reassigned aliases or ambiguous callees cannot prove runtime registrations. Only immutable aliases, unescaped literal ipairs lists, simple unconditional forwarding wrappers, and single transparent global decorators are supported.';
+
+interface VerifiedGlobalRegisterDecorator {
+  saveStmt: LuaAstNode;
+  saveLhs: LuaAstNode;
+  saveRhs: LuaAstNode;
+  assignStmt: LuaAstNode;
+  assignLhs: LuaAstNode;
+  tailCall: LuaAstNode;
+  savedLocal?: LuaLocalBinding;
+  holderTable?: LuaLocalBinding;
+  memberName?: string;
+}
+
+function isPureLuaBooleanGuardExpr(expr: LuaAstNode, parents: ReadonlyMap<LuaAstNode, LuaAstNode>): boolean {
+  let cur: LuaAstNode | undefined = expr;
+  while (cur) {
+    const p = parents.get(cur);
+    if (!p) return false;
+    if (p.type === 'UnaryExpression' && p.operator === 'not' && p.argument === cur) return true;
+    if (p.type === 'BinaryExpression' && (p.operator === '==' || p.operator === '~=')) return true;
+    if ((p.type === 'IfClause' || p.type === 'ElseifClause' || p.type === 'WhileStatement' || p.type === 'RepeatStatement')
+      && p.condition === cur) {
+      return true;
+    }
+    if (p.type === 'LogicalExpression' && p.operator === 'and' && p.left === cur) return true;
+    if (p.type === 'LogicalExpression' && (p.operator === 'and' || p.operator === 'or')) {
+      cur = p;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+function detectTransparentGlobalRegisterDecorator(
+  ast: LuaAstNode,
+  scopeIndex: LuaLexicalScopeIndex,
+): VerifiedGlobalRegisterDecorator | undefined {
+  const { declToBinding, identToBinding, parents, reboundGlobals, opaqueGlobals } = scopeIndex;
+  if (opaqueGlobals || !reboundGlobals.has('RegisterEvent') || reboundGlobals.has('pcall') || reboundGlobals.has('type')) {
+    return undefined;
+  }
+
+  const globalRegWrites: { stmt: LuaAstNode; lhs?: LuaAstNode; init?: LuaAstNode; validShape: boolean }[] = [];
+  walkLuaAst(ast, node => {
+    if (node.type === 'AssignmentStatement') {
+      (node.variables || []).forEach((v, idx) => {
+        const isDirect = v.type === 'Identifier' && !v.isLocal && v.name === 'RegisterEvent';
+        const isGlobalMember = (v.type === 'MemberExpression' || v.type === 'IndexExpression')
+          && isLuaGlobalEnvironment(v.base) && luaMemberName(v) === 'RegisterEvent';
+        if (!isDirect && !isGlobalMember) return;
+        globalRegWrites.push({
+          stmt: node,
+          lhs: v,
+          init: node.init?.[idx],
+          validShape: isDirect && node.variables?.length === 1 && node.init?.length === 1,
+        });
+      });
+    } else if (node.type === 'FunctionDeclaration' && node.identifier) {
+      const id = node.identifier;
+      const isDirect = id.type === 'Identifier' && !id.isLocal && id.name === 'RegisterEvent';
+      const isGlobalMember = (id.type === 'MemberExpression' || id.type === 'IndexExpression')
+        && isLuaGlobalEnvironment(id.base) && luaMemberName(id) === 'RegisterEvent';
+      if (isDirect || isGlobalMember) globalRegWrites.push({ stmt: node, validShape: false });
+    } else if (node.type === 'CallExpression' && node.base?.isLocal === false) {
+      const callee = luaIdentifier(node.base);
+      const rawArgs = callee === 'pcall' && node.arguments?.[0]?.isLocal === false && luaIdentifier(node.arguments[0]) === 'rawset'
+        ? node.arguments.slice(1) : callee === 'rawset' ? node.arguments : undefined;
+      if (rawArgs?.[0] && isLuaGlobalEnvironment(rawArgs[0]) && rawArgs[1]?.type === 'StringLiteral' && rawArgs[1].value === 'RegisterEvent') {
+        globalRegWrites.push({ stmt: node, validShape: false });
+      }
+    }
+  });
+  if (globalRegWrites.length !== 1 || !globalRegWrites[0].validShape) return undefined;
+
+  const { stmt: assignStmt, lhs: assignLhs, init: wrapperFn } = globalRegWrites[0];
+  if (!assignLhs || wrapperFn?.type !== 'FunctionDeclaration') return undefined;
+
+  const parentBlock = parents.get(assignStmt);
+  const siblings = Array.isArray(parentBlock?.body) ? parentBlock.body : undefined;
+  const stmtIdx = siblings ? siblings.indexOf(assignStmt) : -1;
+  if (stmtIdx <= 0) return undefined;
+  const prevStmt = siblings![stmtIdx - 1];
+  if (prevStmt.variables?.length !== 1 || prevStmt.init?.length !== 1) return undefined;
+  const saveLhs = prevStmt.variables[0];
+  const saveRhs = prevStmt.init[0];
+  if (saveRhs?.type !== 'Identifier' || saveRhs.isLocal || saveRhs.name !== 'RegisterEvent') return undefined;
+
+  let savedLocal: LuaLocalBinding | undefined;
+  let holderTable: LuaLocalBinding | undefined;
+  let memberName: string | undefined;
+  if (prevStmt.type === 'LocalStatement') {
+    const b = declToBinding.get(saveLhs);
+    if (!b || b.kind !== 'local' || b.writes !== 1) return undefined;
+    savedLocal = b;
+  } else if (prevStmt.type === 'AssignmentStatement') {
+    if (saveLhs.type !== 'MemberExpression' || saveLhs.indexer !== '.'
+      || saveLhs.base?.type !== 'Identifier' || !saveLhs.base.isLocal) {
+      return undefined;
+    }
+    const tableB = identToBinding.get(saveLhs.base);
+    const mName = luaIdentifier(saveLhs.identifier);
+    if (!tableB || tableB.kind !== 'local' || tableB.writes !== 1 || !mName) return undefined;
+
+    const unsafeHolderUse = tableB.refs.some(ref => {
+      if (ref.parent?.type === 'IndexExpression' && ref.parent.base === ref.node
+        && ref.grandParent?.type === 'AssignmentStatement' && ref.grandParent.variables?.includes(ref.parent)) {
+        return true;
+      }
+      if (ref.parent?.type === 'CallExpression' && ref.parent.base?.isLocal === false) {
+        const callee = luaIdentifier(ref.parent.base);
+        const targetArg = ref.parent.arguments?.[0] === ref.node;
+        const rawsetArg = callee === 'pcall' && ref.parent.arguments?.[0]?.isLocal === false
+          && luaIdentifier(ref.parent.arguments[0]) === 'rawset' && ref.parent.arguments?.[1] === ref.node;
+        if ((targetArg && (callee === 'rawset' || callee === 'setmetatable')) || rawsetArg) return true;
+      }
+      return false;
+    });
+    if (unsafeHolderUse) return undefined;
+
+    let memberWriteCount = 0;
+    walkLuaAst(ast, n => {
+      if (n.type === 'AssignmentStatement') {
+        for (const v of n.variables || []) {
+          if ((v.type === 'MemberExpression' || v.type === 'IndexExpression') && luaMemberName(v) === mName) memberWriteCount++;
+        }
+      } else if (n.type === 'FunctionDeclaration' && n.identifier) {
+        if ((n.identifier.type === 'MemberExpression' || n.identifier.type === 'IndexExpression') && luaMemberName(n.identifier) === mName) {
+          memberWriteCount++;
+        }
+      } else if (n.type === 'TableKeyString' && n.key && luaIdentifier(n.key) === mName) {
+        memberWriteCount++;
+      } else if (n.type === 'TableKey' && n.key?.type === 'StringLiteral' && n.key.value === mName) {
+        memberWriteCount++;
+      } else if (n.type === 'CallExpression' && n.base?.isLocal === false) {
+        const callee = luaIdentifier(n.base);
+        const rawArgs = callee === 'pcall' && n.arguments?.[0]?.isLocal === false && luaIdentifier(n.arguments[0]) === 'rawset'
+          ? n.arguments.slice(1) : callee === 'rawset' ? n.arguments : undefined;
+        if (rawArgs?.[1]?.type === 'StringLiteral' && rawArgs[1].value === mName) memberWriteCount++;
+      }
+    });
+    if (memberWriteCount !== 1) return undefined;
+    holderTable = tableB;
+    memberName = mName;
+  } else {
+    return undefined;
+  }
+
+  const params = wrapperFn.parameters ?? [];
+  if (params.length < 2) return undefined;
+  for (let i = 0; i < params.length - 1; i++) {
+    if (params[i].type === 'VarargLiteral') return undefined;
+  }
+  const nonVarargNames = params.filter(p => p.type !== 'VarargLiteral').map(luaIdentifier);
+  if (nonVarargNames.some(n => !n) || new Set(nonVarargNames).size !== nonVarargNames.length) return undefined;
+  if (savedLocal && nonVarargNames.includes(savedLocal.name)) return undefined;
+  if (holderTable && nonVarargNames.includes(holderTable.name)) return undefined;
+  const nameParamBinding = params[0]?.type === 'Identifier' ? declToBinding.get(params[0]) : undefined;
+  if (!nameParamBinding || nameParamBinding.kind !== 'param' || nameParamBinding.writes !== 1) return undefined;
+
+  const isSavedExpr = (expr: LuaAstNode | undefined): boolean => {
+    if (!expr) return false;
+    if (savedLocal) return expr.type === 'Identifier' && !!expr.isLocal && identToBinding.get(expr) === savedLocal;
+    return !!holderTable && !!memberName && expr.type === 'MemberExpression' && expr.indexer === '.'
+      && expr.base?.type === 'Identifier' && !!expr.base.isLocal && identToBinding.get(expr.base) === holderTable
+      && luaIdentifier(expr.identifier) === memberName;
+  };
+
+  const body = wrapperFn.body ?? [];
+  if (body.length === 0) return undefined;
+  const last = body[body.length - 1];
+  const tailCall = last?.type === 'ReturnStatement' && last.arguments?.length === 1
+    ? last.arguments[0] : last?.type === 'CallStatement' ? last.expression : undefined;
+  if (!tailCall || tailCall.type !== 'CallExpression' || !isSavedExpr(tailCall.base)) return undefined;
+  const tailNameArg = tailCall.arguments?.[0];
+  if (tailNameArg?.type !== 'Identifier' || !tailNameArg.isLocal || identToBinding.get(tailNameArg) !== nameParamBinding) {
+    return undefined;
+  }
+
+  const prefixExprSafe = (expr: LuaAstNode | undefined): boolean => {
+    let valid = true;
+    const visitExpr = (n: LuaAstNode | undefined) => {
+      if (!valid || !n || typeof n !== 'object') return;
+      if (n.type === 'FunctionDeclaration') return;
+      if (isSavedExpr(n)) { valid = false; return; }
+      for (const [k, val] of Object.entries(n)) {
+        if (LUA_REG_AST_SKIP_KEYS.has(k)) continue;
+        if (Array.isArray(val)) val.forEach(item => { if (item && typeof item === 'object') visitExpr(item as LuaAstNode); });
+        else if (val && typeof val === 'object') visitExpr(val as LuaAstNode);
+      }
+    };
+    visitExpr(expr);
+    return valid;
+  };
+  const prefixStmtSafe = (stmts: readonly LuaAstNode[]): boolean => {
+    for (const st of stmts) {
+      if (st.type === 'IfStatement') {
+        for (const cl of st.clauses ?? []) {
+          if (cl.condition && !prefixExprSafe(cl.condition as LuaAstNode)) return false;
+          if (!prefixStmtSafe((cl.body as LuaAstNode[] | undefined) ?? [])) return false;
+        }
+        continue;
+      }
+      if (st.type === 'DoStatement') {
+        if (!prefixStmtSafe((st.body as LuaAstNode[] | undefined) ?? [])) return false;
+        continue;
+      }
+      if (st.type === 'LocalStatement' || st.type === 'AssignmentStatement') {
+        if (!prefixExprSafe(st)) return false;
+        continue;
+      }
+      if (st.type === 'CallStatement') {
+        if (!prefixExprSafe(st.expression)) return false;
+        continue;
+      }
+      return false;
+    }
+    return true;
+  };
+  if (!prefixStmtSafe(body.slice(0, -1))) return undefined;
+
+  return { saveStmt: prevStmt, saveLhs, saveRhs, assignStmt, assignLhs, tailCall, savedLocal, holderTable, memberName };
+}
+
 function parseLuaRegisteredEvents(content: string, file: string): LuaRegistrationParseResult {
   const source = buildLuaAnalysisSource(content || '');
   let envRebound = false;
@@ -751,16 +1038,33 @@ function parseLuaRegisteredEvents(content: string, file: string): LuaRegistratio
   }
 
   const scopeIndex = collectLuaLexicalScopes(ast as LuaAstNode, envRebound);
-  const { bindings, identToBinding, functions, forLoops, nodeFnScope, jumpFnScopes, reboundGlobals, opaqueGlobals } = scopeIndex;
+  const { bindings, declToBinding, identToBinding, functions, forLoops, nodeFnScope, parents, jumpFnScopes, reboundGlobals, opaqueGlobals } = scopeIndex;
   const isImmutable = (binding: LuaLocalBinding | undefined): binding is LuaLocalBinding =>
     !!binding && (binding.kind === 'local' || binding.kind === 'function') && binding.writes === 1;
   const isUnshadowedGlobal = (node: LuaAstNode | undefined, expected: string): boolean =>
     luaIdentifier(node) === expected && node?.isLocal === false && !opaqueGlobals && !reboundGlobals.has(expected);
+  const isUnshadowedPcall = (node: LuaAstNode | undefined): boolean => isUnshadowedGlobal(node, 'pcall');
 
   populateLuaBindingStrings(scopeIndex, source.substituted);
+  const verifiedDecorator = detectTransparentGlobalRegisterDecorator(ast as LuaAstNode, scopeIndex);
+  const isSavedDecoratorExpr = (node: LuaAstNode | undefined): boolean => {
+    if (!verifiedDecorator || !node) return false;
+    if (verifiedDecorator.savedLocal) {
+      return node.type === 'Identifier' && !!node.isLocal && identToBinding.get(node) === verifiedDecorator.savedLocal;
+    }
+    return !!verifiedDecorator.holderTable && !!verifiedDecorator.memberName
+      && node.type === 'MemberExpression' && node.indexer === '.'
+      && node.base?.type === 'Identifier' && !!node.base.isLocal
+      && identToBinding.get(node.base) === verifiedDecorator.holderTable
+      && luaIdentifier(node.identifier) === verifiedDecorator.memberName;
+  };
 
   const registrarBindings = new Set<LuaLocalBinding>();
   const possibleRegistrarBindings = new Set<LuaLocalBinding>();
+  if (verifiedDecorator?.savedLocal) {
+    registrarBindings.add(verifiedDecorator.savedLocal);
+    possibleRegistrarBindings.add(verifiedDecorator.savedLocal);
+  }
   const recordPossibleAliases = () => {
     let changed = true;
     while (changed) {
@@ -768,10 +1072,12 @@ function parseLuaRegisteredEvents(content: string, file: string): LuaRegistratio
       for (const binding of bindings) {
         if (possibleRegistrarBindings.has(binding)) continue;
         const isAliasExpr = (expr: LuaAstNode | undefined): boolean => {
-          if (expr?.type !== 'Identifier') return false;
-          if (!expr.isLocal && expr.name === 'RegisterEvent') return true;
-          const target = expr.isLocal ? identToBinding.get(expr) : undefined;
-          return !!target && possibleRegistrarBindings.has(target);
+          if (expr?.type === 'Identifier') {
+            if (!expr.isLocal && expr.name === 'RegisterEvent') return true;
+            const target = expr.isLocal ? identToBinding.get(expr) : undefined;
+            return !!target && possibleRegistrarBindings.has(target);
+          }
+          return isSavedDecoratorExpr(expr);
         };
         let hit = isAliasExpr(binding.init);
         if (!hit) {
@@ -798,10 +1104,11 @@ function parseLuaRegisteredEvents(content: string, file: string): LuaRegistratio
     let forwardsParam = false;
     walkLuaAst(initNode.body, inner => {
       if (inner.type !== 'CallExpression' || nodeFnScope.get(inner) !== initNode) return;
-      const base = inner.base;
-      const isGlobalReg = base?.type === 'Identifier' && !base.isLocal && base.name === 'RegisterEvent';
-      const baseBinding = base?.type === 'Identifier' && base.isLocal ? identToBinding.get(base) : undefined;
-      if (!isGlobalReg && (!baseBinding || !possibleRegistrarBindings.has(baseBinding))) return;
+      const forwardedPcall = luaIdentifier(inner.base) === 'pcall';
+      const target = forwardedPcall ? inner.arguments?.[0] : inner.base;
+      const isGlobalReg = target?.type === 'Identifier' && !target.isLocal && target.name === 'RegisterEvent';
+      const targetBinding = target?.type === 'Identifier' && target.isLocal ? identToBinding.get(target) : undefined;
+      if (!isGlobalReg && !isSavedDecoratorExpr(target) && (!targetBinding || !possibleRegistrarBindings.has(targetBinding))) return;
       if ((inner.arguments || []).some(arg => {
         const argName = luaIdentifier(arg);
         const argBinding = arg?.type === 'Identifier' && arg.isLocal ? identToBinding.get(arg) : undefined;
@@ -817,6 +1124,10 @@ function parseLuaRegisteredEvents(content: string, file: string): LuaRegistratio
   const engineRegistrar = (node: LuaAstNode | undefined): boolean => {
     if (!node) return false;
     if (isUnshadowedGlobal(node, 'RegisterEvent')) return true;
+    if (verifiedDecorator && !opaqueGlobals && node.type === 'Identifier' && !node.isLocal && node.name === 'RegisterEvent') {
+      return true;
+    }
+    if (isSavedDecoratorExpr(node)) return true;
     if (!node.isLocal) return false;
     const binding = identToBinding.get(node);
     return !!binding && registrarBindings.has(binding);
@@ -831,6 +1142,7 @@ function parseLuaRegisteredEvents(content: string, file: string): LuaRegistratio
   // Support single unconditional forwarding calls plus optional plain local-table log appends.
   const wrappers = new Map<LuaLocalBinding, number>();
   const forwardingCalls = new Set<LuaAstNode>();
+  if (verifiedDecorator) forwardingCalls.add(verifiedDecorator.tailCall);
   for (const [fnDecl, fnBinding] of functions) {
     if (!isImmutable(fnBinding) || !fnDecl.body?.length) continue;
     const params = (fnDecl.parameters || []).map(luaIdentifier);
@@ -839,12 +1151,18 @@ function parseLuaRegisteredEvents(content: string, file: string): LuaRegistratio
     let forwardCall: LuaAstNode | undefined;
     let forwardArgIndex = -1;
     let validBody = true;
-    for (const stmt of fnDecl.body) {
-      if (stmt.type === 'CallStatement') {
+    for (let stmtIndex = 0; stmtIndex < fnDecl.body.length; stmtIndex++) {
+      const stmt = fnDecl.body[stmtIndex];
+      const isTailReturn = stmt.type === 'ReturnStatement' && stmtIndex === fnDecl.body.length - 1 && stmt.arguments?.length === 1;
+      if (stmt.type === 'CallStatement' || isTailReturn) {
         if (forwardCall) { validBody = false; break; }
-        const call = stmt.expression;
-        if (!call || !engineRegistrar(call.base)) { validBody = false; break; }
-        const argNode = call.arguments?.[0];
+        const call = stmt.type === 'CallStatement' ? stmt.expression : stmt.arguments![0];
+        if (!call || call.type !== 'CallExpression') { validBody = false; break; }
+        let argOffset = -1;
+        if (engineRegistrar(call.base)) argOffset = 0;
+        else if (isUnshadowedPcall(call.base) && engineRegistrar(call.arguments?.[0])) argOffset = 1;
+        if (argOffset < 0) { validBody = false; break; }
+        const argNode = call.arguments?.[argOffset];
         const argBinding = argNode?.type === 'Identifier' && argNode.isLocal ? identToBinding.get(argNode) : undefined;
         const paramIndex = argNode ? params.indexOf(luaIdentifier(argNode)) : -1;
         if (paramIndex < 0 || argBinding?.scopeNode !== fnDecl || argBinding.writes !== 1) { validBody = false; break; }
@@ -876,7 +1194,7 @@ function parseLuaRegisteredEvents(content: string, file: string): LuaRegistratio
   }
 
   let taintedEventArgument = false;
-  let unverified = false;
+  let unverified = reboundGlobals.has('RegisterEvent') && !verifiedDecorator;
   const activeLoopCalls = new Map<LuaAstNode, Map<LuaLocalBinding, LuaStringValue[]>>();
   for (const { node: loopNode, fnScope: loopFnScope } of forLoops) {
     if (jumpFnScopes.has(loopFnScope)) continue;
@@ -912,14 +1230,32 @@ function parseLuaRegisteredEvents(content: string, file: string): LuaRegistratio
 
   walkLuaAst(ast, node => {
     if (node.type !== 'CallExpression' || forwardingCalls.has(node)) return;
-    const callee = luaIdentifier(node.base);
-    if (!callee) return;
-    const binding = node.base?.isLocal ? identToBinding.get(node.base) : undefined;
+    if (isUnshadowedPcall(node.base)) {
+      const target = node.arguments?.[0];
+      if (!target) return;
+      const targetBinding = target.type === 'Identifier' && target.isLocal ? identToBinding.get(target) : undefined;
+      const wrapperOffset = targetBinding ? wrappers.get(targetBinding) : undefined;
+      const argOffset = engineRegistrar(target) ? 1 : wrapperOffset !== undefined ? 1 + wrapperOffset : undefined;
+      if (argOffset === undefined) {
+        if ((targetBinding && possibleRegistrarBindings.has(targetBinding))
+          || (target.type === 'Identifier' && !target.isLocal && target.name === 'RegisterEvent')) {
+          unverified = true;
+        }
+        return;
+      }
+      const loopValues = activeLoopCalls.get(node);
+      const resolved = resolveLuaRegistrationStrings((node.arguments || [])[argOffset], identToBinding, source.substituted, loopValues);
+      if (!resolved || resolved.length === 0) { unverified = true; return; }
+      for (const value of resolved) recordEvent(value);
+      return;
+    }
+    const binding = node.base?.type === 'Identifier' && node.base.isLocal ? identToBinding.get(node.base) : undefined;
     const argIndex = engineRegistrar(node.base) ? 0 : binding ? wrappers.get(binding) : undefined;
     if (argIndex === undefined) {
+      const callee = node.base ? luaIdentifier(node.base) : null;
       // A locally defined non-wrapper function named RegisterEvent is not the engine API.
       if (callee === 'RegisterEvent' && node.base?.isLocal) return;
-      if ((binding && possibleRegistrarBindings.has(binding)) || (!node.base?.isLocal && callee === 'RegisterEvent')) {
+      if ((binding && possibleRegistrarBindings.has(binding)) || (node.base && !node.base.isLocal && callee === 'RegisterEvent')) {
         unverified = true;
       }
       return;
@@ -929,16 +1265,69 @@ function parseLuaRegisteredEvents(content: string, file: string): LuaRegistratio
     if (!resolved || resolved.length === 0) { unverified = true; return; }
     for (const value of resolved) recordEvent(value);
   });
+
+  if (!unverified) {
+    const isSafeRegistrarParent = (expr: LuaAstNode, allowLocalAlias: boolean): boolean => {
+      const p = parents.get(expr);
+      if (!p) return false;
+      if (p.type === 'CallExpression' && p.base === expr) return true;
+      if (p.type === 'CallExpression' && isUnshadowedPcall(p.base) && p.arguments?.[0] === expr) return true;
+      if (p.type === 'CallExpression' && isUnshadowedGlobal(p.base, 'type')
+        && p.arguments?.length === 1 && p.arguments[0] === expr) {
+        return true;
+      }
+      if (allowLocalAlias && p.type === 'LocalStatement') {
+        const idx = p.init?.indexOf(expr) ?? -1;
+        const lhsVar = idx >= 0 ? p.variables?.[idx] : undefined;
+        const lhsBinding = lhsVar ? declToBinding.get(lhsVar) : undefined;
+        if (lhsBinding && registrarBindings.has(lhsBinding)) return true;
+      }
+      return isPureLuaBooleanGuardExpr(expr, parents);
+    };
+    walkLuaAst(ast, node => {
+      if (unverified) return;
+      if (node.type === 'Identifier') {
+        if (declToBinding.has(node)) return;
+        if (verifiedDecorator && (node === verifiedDecorator.saveRhs || node === verifiedDecorator.assignLhs || node === verifiedDecorator.saveLhs)) {
+          return;
+        }
+        const isGlobalRegRef = !node.isLocal && node.name === 'RegisterEvent';
+        const refBinding = node.isLocal ? identToBinding.get(node) : undefined;
+        const isTrackedLocal = !!refBinding && possibleRegistrarBindings.has(refBinding);
+        if (!isGlobalRegRef && !isTrackedLocal) return;
+        if (!isSafeRegistrarParent(node, true)) unverified = true;
+        return;
+      }
+      if (verifiedDecorator?.holderTable && verifiedDecorator.memberName && isSavedDecoratorExpr(node)) {
+        if (node === verifiedDecorator.saveLhs) return;
+        if (!isSafeRegistrarParent(node, false)) unverified = true;
+      }
+    });
+  }
+
+  const rebindsGlobalRegister = reboundGlobals.has('RegisterEvent');
+  const decoratorMember = verifiedDecorator?.memberName;
   return taintedEventArgument
     ? {
       events: out,
       available: false,
       gap: true,
+      rebindsGlobalRegister,
       detail: 'Lua registration event argument contains non-Latin-1 source text; registration analysis unavailable.',
     }
-    : unverified ? { events: out, available: false, gap: true,
-      detail: 'MD-to-Lua registration wiring is unverified: dynamic arguments, prefix-only matches, reassigned aliases or ambiguous callees cannot prove runtime registrations. Only immutable aliases, unescaped literal ipairs lists, and simple unconditional forwarding wrappers are supported.' }
-    : { events: out, available: true };
+    : unverified ? {
+      events: out,
+      available: false,
+      gap: true,
+      rebindsGlobalRegister,
+      detail: REGISTRATION_UNVERIFIED_DETAIL,
+    }
+    : {
+      events: out,
+      available: true,
+      ...(rebindsGlobalRegister ? { rebindsGlobalRegister } : {}),
+      ...(decoratorMember ? { decoratorMember } : {}),
+    };
 }
 
 interface PayloadReadSite extends ValidationSourceLocation { destination: string; branch?: string; event?: [string, string] }
@@ -2363,8 +2752,9 @@ function parseLuaUiEmits(content: string, file: string): {
   const reboundGlobals = new Set<string>();
   const functionDeclarations: { node: LuaAstNode; parent?: LuaAstNode }[] = [];
   const globalEmitterWrites: { statement: LuaAstNode; parent?: LuaAstNode; value?: LuaAstNode; opaque: boolean }[] = [];
+  const scopeIndex = collectLuaLexicalScopes(ast as LuaAstNode, environmentRebound);
   let dynamicGlobalWrite = false;
-  let changesFunctionEnvironment = false;
+  const changesFunctionEnvironment = scopeIndex.hasNonChunkSetfenv;
   const trackGlobalWrite = (target: LuaAstNode | undefined) => {
     if (luaIdentifier(target) === '_ENV') environmentRebound = true;
     if (!isLuaGlobalEnvironment(target?.base)) return;
@@ -2412,7 +2802,6 @@ function parseLuaUiEmits(content: string, file: string): {
     }
     if (node.type === 'CallExpression' && node.base?.isLocal === false) {
       const callee = luaIdentifier(node.base);
-      if (callee === 'setfenv') changesFunctionEnvironment = true;
       const args = callee === 'pcall' && node.arguments?.[0]?.isLocal === false && luaIdentifier(node.arguments[0]) === 'rawset'
         ? node.arguments.slice(1) : callee === 'rawset' ? node.arguments : undefined;
       if (args?.[0]) {
@@ -2732,7 +3121,6 @@ function parseLuaUiEmits(content: string, file: string): {
   }
   const ambiguousProtectedCall = (base: LuaAstNode | undefined) =>
     base?.isLocal !== false || dynamicGlobalWrite || changesFunctionEnvironment || ambiguousGlobal('pcall');
-  const scopeIndex = collectLuaLexicalScopes(ast as LuaAstNode, environmentRebound);
   populateLuaBindingStrings(scopeIndex, source.substituted);
   const lookupTables = collectReadOnlyStringLookupTables(scopeIndex, source.substituted);
   const { emitWrappers, wrappedInnerEmitCalls } = collectLocalEmitWrappers(
@@ -4373,6 +4761,29 @@ export function validateProjectCrossFile(project: ExtensionProject, options: {
   const raised = mdFiles.flatMap(f => parseMdRaisedLuaEvents(f.content || '', f.path, findings));
   const listened = mdFiles.flatMap(f => parseMdUiListeners(f.content || '', f.path));
   const registrationAnalyses = luaFiles.map(file => ({ file, result: parseLuaRegisteredEvents(file.content || '', file.path) }));
+  const emitAnalyses = luaFiles.map(f => parseLuaUiEmits(f.content || '', f.path));
+  const visibleBindings = emitAnalyses.every(analysis => analysis.coverage.parsed && !analysis.mutations.opaqueGlobals);
+  const members = new Map<string, number>();
+  const replacedRoots = new Set<string>();
+  for (const { mutations } of emitAnalyses) {
+    for (const [member, count] of mutations.members) members.set(member, (members.get(member) ?? 0) + count);
+    for (const root of mutations.replacedRoots) replacedRoots.add(root);
+  }
+  const globalRegRebindFiles = registrationAnalyses.filter(analysis => analysis.result.rebindsGlobalRegister).length;
+  for (const analysis of registrationAnalyses) {
+    if (!analysis.result.available || !analysis.result.rebindsGlobalRegister) continue;
+    const member = analysis.result.decoratorMember;
+    const memberConflict = !!member && (!visibleBindings || (members.get(member) ?? 0) !== 1);
+    if (globalRegRebindFiles > 1 || memberConflict) {
+      analysis.result = {
+        events: [],
+        available: false,
+        gap: true,
+        rebindsGlobalRegister: true,
+        detail: REGISTRATION_UNVERIFIED_DETAIL,
+      };
+    }
+  }
   const parseUnavailable = registrationAnalyses
     .filter(analysis => !analysis.result.available)
     .map(analysis => ({
@@ -4381,7 +4792,6 @@ export function validateProjectCrossFile(project: ExtensionProject, options: {
       gap: analysis.result.gap,
     }));
   const registered = registrationAnalyses.flatMap(analysis => analysis.result.events);
-  const emitAnalyses = luaFiles.map(f => parseLuaUiEmits(f.content || '', f.path));
   const emitted = emitAnalyses.flatMap(analysis => analysis.events);
   const emitCoverage = {
     scope: emitAnalyses.some(analysis => analysis.hasProtectedCalls)
@@ -4402,13 +4812,6 @@ export function validateProjectCrossFile(project: ExtensionProject, options: {
   }
   const writes = emitAnalyses.flatMap(analysis => analysis.payloadWrites);
   if (writes.some(write => write.returned)) {
-    const visibleBindings = emitAnalyses.every(analysis => analysis.coverage.parsed && !analysis.mutations.opaqueGlobals);
-    const members = new Map<string, number>();
-    const replacedRoots = new Set<string>();
-    for (const { mutations } of emitAnalyses) {
-      for (const [member, count] of mutations.members) members.set(member, (members.get(member) ?? 0) + count);
-      for (const root of mutations.replacedRoots) replacedRoots.add(root);
-    }
     resolveFiniteRegistries(emitAnalyses, members, replacedRoots);
     const forwardingByEvent = new Map<string, boolean>();
     for (const write of writes) {
