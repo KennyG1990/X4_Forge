@@ -2637,15 +2637,21 @@ function resolveGuardedMemberControls(
   return undefined;
 }
 
+interface LocalUiEmitterAliasSpec {
+  usesRawget: boolean;
+  hasOptionalInjectionFallback: boolean;
+}
+
 function collectLocalEmitWrappers(
   scopeIndex: LuaLexicalScopeIndex,
   substituted: Uint8Array,
   ambiguousGlobal: (name: string) => boolean,
   ambiguousProtectedCall: (base: LuaAstNode | undefined) => boolean,
+  localEmitterAliases: ReadonlyMap<LuaLocalBinding, LocalUiEmitterAliasSpec>,
+  isLocalAliasUnavailable: (spec: LocalUiEmitterAliasSpec) => boolean,
 ): { emitWrappers: Map<LuaLocalBinding, LuaEmitWrapperSpec>; wrappedInnerEmitCalls: Set<LuaAstNode> } {
   const emitWrappers = new Map<LuaLocalBinding, LuaEmitWrapperSpec>();
   const wrappedInnerEmitCalls = new Set<LuaAstNode>();
-  if (ambiguousGlobal('AddUITriggeredEvent')) return { emitWrappers, wrappedInnerEmitCalls };
 
   for (const [fnDecl, fnBinding] of scopeIndex.functions) {
     if (!fnBinding || fnBinding.kind !== 'function' || fnBinding.writes !== 1 || !fnBinding.declRange) continue;
@@ -2674,10 +2680,20 @@ function collectLocalEmitWrappers(
       }
       const forwarded = luaIdentifier(inner.base) === 'pcall';
       const emitter = forwarded ? inner.arguments?.[0] : inner.base;
-      if (luaIdentifier(emitter) !== 'AddUITriggeredEvent') return;
-      if (emitter?.isLocal !== false || (forwarded && ambiguousProtectedCall(inner.base))) {
-        unsafeReference = true;
-        return;
+      const emitterBinding = emitter?.type === 'Identifier' && emitter.isLocal
+        ? scopeIndex.identToBinding.get(emitter) : undefined;
+      const localAliasSpec = emitterBinding ? localEmitterAliases.get(emitterBinding) : undefined;
+      if (localAliasSpec) {
+        if (isLocalAliasUnavailable(localAliasSpec) || (forwarded && ambiguousProtectedCall(inner.base))) {
+          unsafeReference = true;
+          return;
+        }
+      } else {
+        if (luaIdentifier(emitter) !== 'AddUITriggeredEvent') return;
+        if (emitter?.isLocal !== false || ambiguousGlobal('AddUITriggeredEvent') || (forwarded && ambiguousProtectedCall(inner.base))) {
+          unsafeReference = true;
+          return;
+        }
       }
       const enclosingFn = scopeIndex.parents.get(inner)?.type === 'CallStatement' ? scopeIndex.nodeFnScope.get(inner) : undefined;
       const thunkCall = enclosingFn && enclosingFn !== fnDecl ? scopeIndex.parents.get(enclosingFn) : undefined;
@@ -3067,6 +3083,7 @@ function parseLuaUiEmits(content: string, file: string): {
     if (q) recordRegistryUse(node, q);
   }
   // Record global AddUITriggeredEvent assignment shapes for wrapper verification.
+  const inlineDecoratorSavedBindings = new Set<LuaLocalBinding>();
   for (const gw of globalEmitterWrites) {
     if (gw.opaque || !gw.value) {
       mutations.emitterWrappers.push({ kind: 'unverified' });
@@ -3082,6 +3099,8 @@ function parseLuaUiEmits(content: string, file: string): {
       const prevInit = prevStmt?.init?.[0];
       if (prevName && prevInit?.isLocal === false && luaIdentifier(prevInit) === 'AddUITriggeredEvent'
         && assignments.get(prevName)?.count === 1 && !shadowed.has(prevName)) {
+        const prevBinding = prevVar ? scopeIndex.declToBinding.get(prevVar) : undefined;
+        if (prevBinding) inlineDecoratorSavedBindings.add(prevBinding);
         mutations.emitterWrappers.push({
           kind: 'inline',
           prevName,
@@ -3119,12 +3138,49 @@ function parseLuaUiEmits(content: string, file: string): {
     const root = readLuaNamespace(init, rawgetAvailable);
     if (root) mutations.replacedRoots.add(root);
   }
+  const isRawgetGlobalAddUiEmit = (expr: LuaAstNode | undefined): boolean =>
+    expr?.type === 'CallExpression' && expr.base?.isLocal === false && luaIdentifier(expr.base) === 'rawget'
+    && expr.arguments?.length === 2 && isLuaGlobalEnvironment(expr.arguments[0])
+    && expr.arguments[1]?.type === 'StringLiteral' && expr.arguments[1].value === 'AddUITriggeredEvent'
+    && !luaStringLiteralTainted(expr.arguments[1], source.substituted);
+  const isGlobalAddUiEmitIdent = (expr: LuaAstNode | undefined): boolean =>
+    expr?.type === 'Identifier' && expr.isLocal === false && expr.name === 'AddUITriggeredEvent';
+  const isTableMemberOverrideExpr = (expr: LuaAstNode | undefined): boolean =>
+    (expr?.type === 'MemberExpression' && expr.indexer === '.' && !!luaIdentifier(expr.identifier))
+    || (expr?.type === 'LogicalExpression' && expr.operator === 'and' && isTableMemberOverrideExpr(expr.right));
+  const classifyEmitterAliasInit = (init: LuaAstNode | undefined): LocalUiEmitterAliasSpec | undefined => {
+    if (isGlobalAddUiEmitIdent(init)) return { usesRawget: false, hasOptionalInjectionFallback: false };
+    if (isRawgetGlobalAddUiEmit(init)) return { usesRawget: true, hasOptionalInjectionFallback: false };
+    if (init?.type === 'LogicalExpression' && init.operator === 'or' && isTableMemberOverrideExpr(init.left)) {
+      if (isRawgetGlobalAddUiEmit(init.right)) return { usesRawget: true, hasOptionalInjectionFallback: true };
+      if (isGlobalAddUiEmitIdent(init.right)) return { usesRawget: false, hasOptionalInjectionFallback: true };
+    }
+    return undefined;
+  };
+  const localEmitterAliases = new Map<LuaLocalBinding, LocalUiEmitterAliasSpec>();
+  const reassignedEmitterAliases = new Set<LuaLocalBinding>();
+  for (const binding of scopeIndex.bindings) {
+    if (inlineDecoratorSavedBindings.has(binding) || binding.kind !== 'local') continue;
+    const initSpec = classifyEmitterAliasInit(binding.init);
+    const assignedSpec = !initSpec && binding.refs.some(ref => {
+      if (ref.parent?.type !== 'AssignmentStatement') return false;
+      const idx = ref.parent.variables?.indexOf(ref.node) ?? -1;
+      return idx >= 0 && !!classifyEmitterAliasInit(ref.parent.init?.[idx]);
+    });
+    if (initSpec && binding.writes === 1) localEmitterAliases.set(binding, initSpec);
+    else if (initSpec || assignedSpec) reassignedEmitterAliases.add(binding);
+  }
+  const globalAddUiEmitterRebound = environmentRebound || dynamicGlobalWrite || changesFunctionEnvironment
+    || reboundGlobals.has('AddUITriggeredEvent') || globalEmitterWrites.length > 0;
+  const isLocalAliasUnavailable = (spec: LocalUiEmitterAliasSpec): boolean =>
+    globalAddUiEmitterRebound || (spec.usesRawget && !rawgetAvailable);
+
   const ambiguousProtectedCall = (base: LuaAstNode | undefined) =>
     base?.isLocal !== false || dynamicGlobalWrite || changesFunctionEnvironment || ambiguousGlobal('pcall');
   populateLuaBindingStrings(scopeIndex, source.substituted);
   const lookupTables = collectReadOnlyStringLookupTables(scopeIndex, source.substituted);
   const { emitWrappers, wrappedInnerEmitCalls } = collectLocalEmitWrappers(
-    scopeIndex, source.substituted, ambiguousGlobal, ambiguousProtectedCall,
+    scopeIndex, source.substituted, ambiguousGlobal, ambiguousProtectedCall, localEmitterAliases, isLocalAliasUnavailable,
   );
   const strings = new Map<string, LuaStringValue>();
   const resolve = (expression: LuaAstNode): LuaStringValue | null => {
@@ -3162,6 +3218,7 @@ function parseLuaUiEmits(content: string, file: string): {
     args?: LuaAstNode[],
     payloadEmit?: LuaPayloadEmit,
     argument?: LuaAstNode,
+    allowPayloadOwnership = true,
   ) => {
     if (namespace?.tainted || controls?.some(value => value.tainted)) {
       coverage.unresolved++; gap('source-encoding'); return;
@@ -3173,7 +3230,7 @@ function parseLuaUiEmits(content: string, file: string): {
     else {
       coverage.exact++;
       const enclosing = protectedBodies.get(node);
-      if (enclosing && control && args?.length === 3 && argument?.isLocal === true) {
+      if (allowPayloadOwnership && enclosing && control && args?.length === 3 && argument?.isLocal === true) {
         protectedSends.push({ ...enclosing, table: argument, identity: JSON.stringify([namespace.value, control.value]) });
       }
       if (payloadEmit) {
@@ -3247,10 +3304,17 @@ function parseLuaUiEmits(content: string, file: string): {
       protectedBodies.set(callback.body[0].expression!, { call: node, caller: scope });
     }
     const emitter = forwarded ? node.arguments?.[0] : node.base;
-    if (luaIdentifier(emitter) !== 'AddUITriggeredEvent') return;
+    const emitterBinding = emitter?.type === 'Identifier' && emitter.isLocal
+      ? scopeIndex.identToBinding.get(emitter) : undefined;
+    const aliasSpec = emitterBinding ? localEmitterAliases.get(emitterBinding) : undefined;
+    const isReassignedAlias = !!emitterBinding && reassignedEmitterAliases.has(emitterBinding);
+    const isGlobalDirectEmitter = emitter?.isLocal === false && luaIdentifier(emitter) === 'AddUITriggeredEvent';
+    if (!isGlobalDirectEmitter && !aliasSpec && !isReassignedAlias) return;
     const args = forwarded ? node.arguments?.slice(1) : node.arguments;
     const argument = args?.[2];
-    const varBinding = argument?.isLocal === true ? scopeIndex.identToBinding.get(argument) : undefined;
+    const allowPayloadOwnership = isGlobalDirectEmitter
+      || (!!aliasSpec && !aliasSpec.hasOptionalInjectionFallback && !isLocalAliasUnavailable(aliasSpec));
+    const varBinding = allowPayloadOwnership && argument?.isLocal === true ? scopeIndex.identToBinding.get(argument) : undefined;
     let payloadEmit: LuaPayloadEmit | undefined;
     if (varBinding && varBinding.kind === 'local' && varBinding.writes === 1
       && varBinding.init?.type === 'TableConstructorExpression' && (!forwarded || args?.length === 3)) {
@@ -3259,17 +3323,18 @@ function parseLuaUiEmits(content: string, file: string): {
       sites.push(payloadEmit);
       payloadEmits.set(varBinding, sites);
     }
-    if (emitter?.isLocal) return;
     if (forwarded) hasProtectedCalls = true;
     const ambiguousForwarder = forwarded && ambiguousProtectedCall(node.base);
-    if (ambiguousGlobal('AddUITriggeredEvent') || ambiguousForwarder) {
+    const ambiguousEmitter = isReassignedAlias
+      || (isGlobalDirectEmitter ? ambiguousGlobal('AddUITriggeredEvent') : isLocalAliasUnavailable(aliasSpec!));
+    if (ambiguousEmitter || ambiguousForwarder) {
       coverage.unresolved++; gap('ambiguous-callee'); return;
     }
     const namespace = resolve(args?.[0]);
     const block = branches.at(-1) ?? scope ?? (ast as LuaAstNode);
     const direct = !forwarded && !!block.body?.some(statement => statement.type === 'CallStatement' && statement.expression === node);
     const { single, list } = resolveEmitControl(args?.[1], node, direct, branches);
-    recordEmitResolution(namespace, list, node, single, forwarded, direct, block, args, payloadEmit, argument);
+    recordEmitResolution(namespace, list, node, single, forwarded, direct, block, args, payloadEmit, argument, allowPayloadOwnership);
   });
   const unaliasedPayloads = unaliasedLuaPayloads(payloadEmits, indexedWrites, indexedClears);
   const returnedPayloads = indexedWrites.length ? linkReturnedLuaPayloads(ast as LuaAstNode, protectedSends, returnedTableInitializers, source) : undefined;

@@ -1104,4 +1104,78 @@ check('registration-global-clobber-and-value-escape-without-calls', () => {
   }
 });
 
+check('emit-rawget-and-direct-local-emitter-aliases', () => {
+  const positive = `local ev = rawget(_G, "AddUITriggeredEvent")
+if ev then pcall(ev, "ForgeLab", "probe", {}) end
+local directEv = AddUITriggeredEvent
+directEv("ForgeLab", "probe", {})
+local function closeHelper()
+  local ev2 = rawget(_G, "AddUITriggeredEvent")
+  if type(ev2) == "function" then pcall(ev2, "ForgeLab", "probe", {}) end
+end`;
+  const okRes = analyze(positive);
+  assert.equal(okRes.summary.luaEmitUnverified, 0);
+  assert.equal(okRes.mdLua.emitCoverage.exact, 3);
+  assert.deepEqual(listenerErrors(okRes), []);
+
+  const missing = analyze(positive.replace('pcall(ev, "ForgeLab", "probe"', 'pcall(ev, "ForgeLab", "missing_rawget_ctl"'));
+  assert.equal(missing.summary.luaEmitUnverified, 0);
+  assert.deepEqual(listenerErrors(missing), [['ForgeLab.missing_rawget_ctl', 'error']]);
+
+  const localShadowRawget = analyze('local rawget = fakeRawget\nlocal ev = rawget(_G, "AddUITriggeredEvent")\npcall(ev, "ForgeLab", "probe", {})');
+  assert.equal(localShadowRawget.mdLua.emitted.length, 0);
+  assert.equal(localShadowRawget.summary.luaEmitUnverified, 0);
+
+  for (const badAlias of [
+    'rawget = fakeRawget\nlocal ev = rawget(_G, "AddUITriggeredEvent")\npcall(ev, "ForgeLab", "probe", {})',
+    'AddUITriggeredEvent = fakeEmit\nlocal ev = rawget(_G, "AddUITriggeredEvent")\npcall(ev, "ForgeLab", "probe", {})',
+    'local ev = rawget(_G, "AddUITriggeredEvent")\nev = otherFn\npcall(ev, "ForgeLab", "probe", {})',
+    'local ev\nev = rawget(_G, "AddUITriggeredEvent")\npcall(ev, "ForgeLab", "probe", {})',
+  ]) {
+    const res = analyze(badAlias);
+    assert.equal(res.summary.luaEmitUnverified, 1, badAlias);
+    assert.ok(res.mdLua.emitCoverage.files.some(f => f.reasons.includes('ambiguous-callee')), badAlias);
+  }
+
+  const dynCtl = analyze('local ev = rawget(_G, "AddUITriggeredEvent")\npcall(ev, "ForgeLab", nextCtl, {})');
+  assert.equal(dynCtl.summary.luaEmitUnverified, 1);
+  assert.ok(dynCtl.mdLua.emitCoverage.files.some(f => f.reasons.includes('dynamic-arguments')));
+
+  const inlineDecorator = `local orig = AddUITriggeredEvent
+AddUITriggeredEvent = function(s, c, p, ...)
+  return orig(s, c, p, ...)
+end`;
+  const decRes = analyze(inlineDecorator);
+  assert.equal(decRes.summary.luaEmitUnverified, 0);
+});
+
+check('emit-di-fallback-rawget-aliases-check-listeners-without-claiming-payload-proof', () => {
+  const diLua = `local function notify(opts)
+  local emit = (type(opts) == "table" and opts.emit) or rawget(_G, "AddUITriggeredEvent")
+  if type(emit) == "function" then
+    pcall(emit, "ForgeLab", "probe", { on = 1 })
+  end
+end`;
+  const okRes = analyze(diLua);
+  assert.equal(okRes.summary.luaEmitUnverified, 0);
+  assert.equal(okRes.mdLua.emitCoverage.exact, 1);
+  assert.deepEqual(listenerErrors(okRes), []);
+
+  const missing = analyze(diLua.replace('"probe"', '"missing_di_ctl"'));
+  assert.equal(missing.summary.luaEmitUnverified, 0);
+  assert.deepEqual(listenerErrors(missing), [['ForgeLab.missing_di_ctl', 'error']]);
+
+  const diPayloadLua = `local function sendOrders(opts)
+  local emit = (type(opts) == "table" and opts.emit) or rawget(_G, "AddUITriggeredEvent")
+  local p = { n = 1 }
+  p["po" .. p.n] = "x"
+  if type(emit) == "function" then
+    pcall(emit, "ForgeLab", "on", p)
+  end
+end`;
+  const payloadRes = finiteCase(diPayloadLua, [['ForgeLab', 'on']], true);
+  assert.equal(payloadRes.summary.luaEmitUnverified, 0);
+  assert.ok(payloadRes.findings.some(f => f.code === 'md_lua.payload_writer_unverified'));
+});
+
 console.log(JSON.stringify({pass:true,total:checks.length,checks}));
