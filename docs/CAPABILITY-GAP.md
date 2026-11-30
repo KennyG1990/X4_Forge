@@ -30,7 +30,7 @@ Legend: **Y** = offered per the cited source; **P** = partial; **-** = not offer
 | Schema-aware completion and hover | - (XSD in a generic XML editor, S7) | **Y** (language server) | - | - | - | **Y** |
 | Expression/type checking against `scriptproperties` | - | **Y** | - | - | - | **Y** (scriptproperty chains, vanilla-precedent lint) |
 | Navigation, rename, quick fixes | - | **Y** (rename via patches, per release notes) **(unverified detail)** | - | - | - | **Y** (navigation, symbol rename, quick fixes) |
-| Code lens (reference counts), inlay hints, folding | - | **Y** per release notes v1.1/v1.2 **(unverified detail)** | - | - | - | - (not found) |
+| Code lens (reference counts), inlay hints, folding | - | **Y** per release notes v1.1/v1.2 **(unverified detail)** | - | - | - | **Y** (`vscode-extension/src/x4IdeFeatures.ts`: reference code lenses for MD cues/libraries and AI labels, `{page,id}` and datatype inlay hints, XML folding) |
 | XML `<diff>` patch authoring | - | Checks diff documents | **Y** (read/write, automatic diff generation) | P (checks selectors) | - | **Y** (workbench, simulation, atomic apply with undo) |
 | Diff selector resolves against merged base+DLC+mods tree | - | **?** | P (extension error checking) | **Y** | - | **Y** (effective-tree resolution, load-order winners) |
 | Mod conflict and load-order inspection | - | - | P | P (load-order tier) | - | **Y** |
@@ -65,7 +65,7 @@ Ranking = value to modders first, then effort (low is better). Existing issues a
 |---|---|---|---|---|---|
 | 1 | **No unpack step: read game catalogs in place.** Other tools read `.cat`/`.dat` directly; the Forge needs a separately prepared unpacked corpus, which is the first thing a new modder trips on. | High | Medium | Rust catalog crate in #139 (architecture, owner decision pending) | New [Feature] for a TypeScript reader feeding the existing corpus, independent of the Rust slice |
 | 2 | **CI distribution.** A published command-line checker and a ready workflow let a mod repository gate itself without installing the Studio. The engine exists (`x4validate`); only packaging, docs and a sample workflow are missing. | High | Low | none | New [Feature] |
-| 3 | **Editor polish:** reference-count code lens, type inlay hints and folding for MD/AI scripts. Cheap, visible, and matches what a competing extension advertises. | Medium | Low | none | New [Feature] |
+| 3 | ~~Editor polish: code lens, inlay hints, folding~~ **Withdrawn (correction 2026-11-30):** the Forge already ships all three (see the table row above); the first draft searched only `src/`, not `vscode-extension/`. | n/a | n/a | n/a | #156 closed as not a gap |
 | 4 | **Version migration advisor** (a mod written for an older X4 version checked against the current schemas, with a migration map). | Medium-high | Medium | #13, #10 | Prioritise inside #13; no new issue |
 | 5 | **Galaxy authoring helpers** (sector/highway consistency, region generation). | Medium | High | #43, #90 | Keep as planned: #90 narrowed first |
 | 6 | **Shareable rebalance recipes/plugins** (the transform-library style of the customizer tool). | Medium | Medium | `bulkTransformRecipe` groundwork; no issue | Defer; revisit after #91 and #89 |
@@ -74,5 +74,5 @@ Ranking = value to modders first, then effort (low is better). Existing issues a
 ## Notes and caveats
 
 - This is a feature-level comparison from documentation, not a hands-on benchmark. Diagnostic accuracy and false-positive rates of each tool were not measured here; the Forge's own corpus audits (zero false positives on vanilla for the vanilla-precedent lint) are the only measured numbers cited, and they are in the linked issues.
-- X4CodeSense's detailed capabilities beyond its README (rename through patches, code lens, inlay hints, folding) come from release-note titles seen in a search result; the README itself does not list them. Re-check against its release pages before acting on #3.
+- X4CodeSense's detailed capabilities beyond its README (rename through patches, code lens, inlay hints, folding) come from release-note titles seen in a search result; the README itself does not list them. 
 - The community catalog and generator tools change often; statuses are as listed by the Egosoft wiki on the date above.
