@@ -1,6 +1,6 @@
 # Forge knowledge wiki: design and staged plan
 
-- **Status:** SPECIFIED (design) with the read side staged. Nothing has been pushed to any wiki. The decision for the owner is in section 7.
+- **Status:** APPROVED design (decisions in section 7a). Read side built; intake form, `docs/knowledge/`, the mirror workflow and the intake gate are staged in the repository.
 - **Date:** 2026-11-30. **Tracking issue:** see the [Feature] issue that links this file.
 - **Goal:** the Forge's accumulated knowledge (how-to methods, proven Mission Director, AI script and Lua snippets, which approach works) lives in one public place, every installed Forge reads it, and proven improvements flow in without anyone editing the wiki by hand.
 
@@ -115,6 +115,18 @@ Contribution is OFF by default and has two separate controls: "offer to contribu
 3. **Quorum rule.** Two independent submissions for `game-proven` and `perf-measured` (recommended) versus one.
 4. **License grant.** CC0 (recommended: no attribution friction) versus MIT.
 5. **Default for the read side.** ON (recommended; read-only, no user data) versus OFF.
+
+## 7a. Decisions (owner approved the recommended picks, 2026-11-30)
+
+1. **Intake:** starts with a prefilled GitHub issue form (no infrastructure). An intake endpoint plus GitHub App comes later, only if volume justifies it.
+2. **Review:** the source of truth is `docs/knowledge/` in this repository, changed through pull requests the owner approves. A workflow mirrors merged content to the wiki.
+3. **Replacing a canonical snippet** needs two independent proofs plus the owner's pull-request approval.
+4. **License:** contributed snippets are CC0.
+5. **Read side:** ON by default, with an OFF setting.
+6. **Naming rule:** the third-party UI framework may be named only as a "compatible with" target. Existing mentions are not scrubbed; the rule is recorded here.
+7. **Seed batch approved:** 4 patterns, 5 Lua snippets, 2 guides and 3 recipes, all at the `valid` tier.
+
+Owner steps done: the wiki is enabled on the repository and its first page `Home` exists as a placeholder saying pages are workflow-published and CC0; the wiki repository now exists, so the mirror can push to it.
 
 ## 8. Seed proposal (NOT pushed; for confirmation)
 
