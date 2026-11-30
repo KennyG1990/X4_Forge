@@ -387,6 +387,7 @@ import { runTFileLintSelftest, literalEditorTextReference } from "./src/lib/tFil
 import { runFactionsLintSelftest } from "./src/lib/factionsLint";
 import { runGodLintSelftest } from "./src/lib/godLint";
 import { atomicWriteFile, atomicWriteJson, runWorkspaceStateSelftest } from "./src/lib/workspaceState";
+import { setInstallCorpusMode, noteInstallCorpusDeployStart, noteInstallCorpusDeployEnd } from "./src/lib/installCorpus";
 import { WorkspaceRegistry, WorkspaceTooLargeError, runWorkspaceRegistrySelftest, validWorkspaceId, type WorkspaceRecord } from "./src/lib/workspaceRegistry";
 import { runContinuousPollingSelftest } from "./src/lib/continuousPolling.selftest";
 import {
@@ -787,6 +788,20 @@ function apiResponseDeadlineMiddleware(req: express.Request, res: express.Respon
   return next();
 }
 app.use(apiResponseDeadlineMiddleware);
+
+// #154: the sidecar reads the game install in the background and pauses while a deploy is running.
+setInstallCorpusMode('background');
+function installCorpusDeployTrackerMiddleware(req: express.Request, res: express.Response, next: express.NextFunction) {
+  if (req.method === 'POST' && req.path.startsWith('/api/agent/deploy')) {
+    noteInstallCorpusDeployStart();
+    let ended = false;
+    const end = () => { if (!ended) { ended = true; noteInstallCorpusDeployEnd(); } };
+    res.once('finish', end);
+    res.once('close', end);
+  }
+  next();
+}
+app.use(installCorpusDeployTrackerMiddleware);
 
 // A real schema-enriched complex MD graph is larger than the old 32 MiB ceiling before it
 // reaches any handler (large multi-file MD mods easily surpass 32 MiB before node compaction).

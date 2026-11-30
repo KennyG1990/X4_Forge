@@ -267,6 +267,15 @@ export default function DirectorySettingsModal({
     })();
   }, [isOpen, detectGameInstall, configLoadNonce]);
 
+  // While the game-install references are being read in the background, refresh the status every 2 s.
+  useEffect(() => {
+    if (!isOpen) return;
+    const state = resolved?.referenceBuild?.state;
+    if (state !== 'building' && state !== 'waiting-for-deploy') return;
+    const timer = setTimeout(() => setConfigLoadNonce(value => value + 1), 2000);
+    return () => clearTimeout(timer);
+  }, [isOpen, resolved]);
+
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
@@ -720,7 +729,9 @@ export default function DirectorySettingsModal({
                 Forge reads the game's own catalogs (never writes to the install) into a private cache, so validation and completion work without unpacking.
                 An unpacked corpus set above always wins.
                 {resolved?.referenceSource === 'install-catalogs' && <span className="block text-emerald-300">Active now: references come from your game install.</span>}
-                {resolved?.referenceNote && resolved?.referenceSource !== 'install-catalogs' && readFromInstall && <span className="block text-amber-300">Not available: {resolved.referenceNote}</span>}
+                {resolved?.referenceBuild && (resolved.referenceBuild.state === 'building' || resolved.referenceBuild.state === 'waiting-for-deploy') && readFromInstall && resolved?.referenceSource !== 'install-catalogs'
+                  ? <span className="block text-sky-300" data-testid="install-references-progress">{resolved.referenceNote || 'Reading references from the game install…'}</span>
+                  : (resolved?.referenceNote && resolved?.referenceSource !== 'install-catalogs' && readFromInstall && <span className="block text-amber-300">Not available: {resolved.referenceNote}</span>)}
               </span>
             </label>
 

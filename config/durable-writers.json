@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sourceFingerprint": "f96462f368c32d2846028034f1bd50f8bfe6c79bfc1873618e655add5244723d",
+  "sourceFingerprint": "c0b8cb6de811566b947d83930d4a9e742ca8336c2ae0abd886639b4ab111cee8",
   "policy": "Every raw production filesystem mutation source is count-pinned here. Authoritative files use atomic sibling promotion; stronger tree, archive, append-log, SQLite, retention, ephemeral, and fixture contracts remain explicit exceptions.",
   "writers": [
     {
@@ -961,11 +961,15 @@
     {
       "file": "src/lib/installCorpus.ts",
       "calls": {
-        "writeFileSync": 4,
-        "renameSync": 1,
+        "mkdirAsync": 3,
         "mkdirSync": 5,
+        "mkdtempSync": 1,
+        "renameAsync": 1,
+        "renameSync": 1,
+        "rmAsync": 4,
         "rmSync": 6,
-        "mkdtempSync": 1
+        "writeFileAsync": 2,
+        "writeFileSync": 4
       },
       "categories": [
         "ephemeral-atomic",
@@ -973,6 +977,7 @@
       ],
       "owners": [
         "ensureInstallCorpus",
+        "buildInstallCorpusInBackground",
         "materializeCorpusFromCatalogs",
         "runInstallCorpusSelftest"
       ],

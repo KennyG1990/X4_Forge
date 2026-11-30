@@ -1447,6 +1447,7 @@ function expressReceiverIdentifier(
 const REVIEWED_MIDDLEWARE_IDENTIFIERS = new Set([
   'apiFailureEnvelopeMiddleware',
   'apiResponseDeadlineMiddleware',
+  'installCorpusDeployTrackerMiddleware',
   'forgePerformanceRequestMiddleware',
   'localCorsMiddleware',
   'authMiddleware',

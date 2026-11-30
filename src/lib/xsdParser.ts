@@ -8,7 +8,7 @@ import { expandIncludeChain } from './schemaRegistry';
 import { schemaLibraryToTemplates, SchemaAttribute, SchemaCategory, SchemaElement, SchemaLibrary } from './schemaTypes';
 import { MAX_PROJECT_XML_DEPTH, SAFE_XML_ENTITY_OPTIONS } from './xmlInputLimits';
 import { defaultSnapshotTempPath, resolveDevScratchRoles } from './pathRoles';
-import { ensureInstallCorpus } from './installCorpus';
+import { getInstallCorpusStatus, resolveInstallCorpus, type InstallCorpusStatus } from './installCorpus';
 
 type AnyNode = Record<string, any>;
 
@@ -65,6 +65,8 @@ export interface ResolvedXsdConfig extends XsdConfig {
   /** #154: 'install-catalogs' when references come from the game's own catalogs (Forge-owned cache). */
   referenceSource?: 'configured' | 'install-catalogs';
   referenceNote?: string;
+  /** #154: progress of the install-catalog cache while it is being read (sidecar background mode). */
+  referenceBuild?: InstallCorpusStatus;
   x4ReferenceExists: boolean;
   modWorkspacePath?: string;
   filesystemPath?: string;
@@ -388,8 +390,6 @@ export function resolveX4ReferenceRoot(config = readXsdConfig(), isolatedScratch
   return resolveX4ReferenceRootWithSource(config, isolatedScratch).root;
 }
 
-let installCorpusMemo: { gamePath: string; at: number; result: ReturnType<typeof ensureInstallCorpus> } | undefined;
-
 export type ReferenceSource = 'configured' | 'install-catalogs';
 
 export function resolveX4ReferenceRootWithSource(config = readXsdConfig(), isolatedScratch = Boolean(resolveDevScratchRoles())): { root: string; source: ReferenceSource; note?: string } {
@@ -404,11 +404,7 @@ export function resolveX4ReferenceRootWithSource(config = readXsdConfig(), isola
     || fs.existsSync(path.join(root, 'libraries', 'scriptproperties.xml'))) return { root, source: 'configured' };
   const gamePath = process.env.X4_GAME_PATH || config.x4GamePath || '';
   if (!gamePath) return { root, source: 'configured' };
-  const nowMs = Date.now();
-  if (!installCorpusMemo || installCorpusMemo.gamePath !== gamePath || nowMs - installCorpusMemo.at > 3000) {
-    installCorpusMemo = { gamePath, at: nowMs, result: ensureInstallCorpus(gamePath) };
-  }
-  const built = installCorpusMemo.result;
+  const built = resolveInstallCorpus(gamePath);
   if (built.ok) return { root: built.root, source: 'install-catalogs' };
   return { root, source: 'configured', note: built.ok === false ? built.reason : undefined };
 }
@@ -462,6 +458,7 @@ export function resolveXsdConfig(config = readXsdConfig()): ResolvedXsdConfig {
     x4ReferenceRoot,
     referenceSource: referenceResolution.source,
     ...(referenceResolution.note ? { referenceNote: referenceResolution.note } : {}),
+    ...(getInstallCorpusStatus().state !== 'idle' && referenceResolution.source === 'configured' ? { referenceBuild: getInstallCorpusStatus() } : {}),
     x4ReferenceExists: fs.existsSync(x4ReferenceRoot) && fs.statSync(x4ReferenceRoot).isDirectory(),
     mdExists: fs.existsSync(mdXsdPath),
     commonExists: fs.existsSync(commonXsdPath),

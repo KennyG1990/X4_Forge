@@ -14,7 +14,8 @@ delete process.env.X4_GAME_PATH;
 fs.mkdirSync(process.env.X4_CONFIG_DIR, { recursive: true });
 fs.mkdirSync(process.env.X4_DATA_DIR, { recursive: true });
 
-const { runInstallCorpusSelftest } = await import('../src/lib/installCorpus');
+const ic = await import('../src/lib/installCorpus');
+const { runInstallCorpusSelftest } = ic;
 const { resolveXsdConfig } = await import('../src/lib/xsdParser');
 const { planDirectoryConfigurationChange } = await import('../src/server/directoryConfiguration');
 
@@ -67,6 +68,30 @@ try {
   writeConfig({ readReferencesFromInstall: false });
   const preserved = planDirectoryConfigurationChange({ deploySnapshots: true }, false);
   assert.ok(preserved.ok && preserved.nextConfig.readReferencesFromInstall === false, 'omission preserves the saved choice');
+
+  // Background mode (sidecar): a request never waits for the build, and a running deploy pauses it.
+  ic.resetInstallCorpusState();
+  ic.setInstallCorpusMode('background');
+  writeConfig({});
+  fs.rmSync(path.join(tmp, 'data', 'install-corpus'), { recursive: true, force: true });
+  ic.noteInstallCorpusDeployStart();
+  const started = Date.now();
+  const whileDeploying = resolveXsdConfig();
+  assert.ok(Date.now() - started < 500, 'resolving never blocks on the build');
+  assert.equal(whileDeploying.referenceSource, 'configured');
+  assert.equal(ic.getInstallCorpusStatus().state, 'waiting-for-deploy', 'no build starts while a deploy is running');
+  assert.ok(/deploy/i.test(whileDeploying.referenceNote || ''), whileDeploying.referenceNote);
+  assert.ok(!fs.existsSync(path.join(tmp, 'data', 'install-corpus')), 'nothing was written during the deploy');
+  ic.noteInstallCorpusDeployEnd();
+  const pending = resolveXsdConfig();
+  assert.equal(pending.referenceSource, 'configured', 'the first request after the deploy only starts the build');
+  assert.ok(['building', 'ready'].includes(ic.getInstallCorpusStatus().state));
+  assert.ok(pending.referenceBuild === undefined || pending.referenceBuild.total >= 0);
+  let ready = resolveXsdConfig();
+  for (let i = 0; i < 100 && ready.referenceSource !== 'install-catalogs'; i++) { await new Promise(r => setTimeout(r, 50)); ready = resolveXsdConfig(); }
+  assert.equal(ready.referenceSource, 'install-catalogs', 'the background build finishes and is then used');
+  assert.equal(ic.getInstallCorpusStatus().state, 'ready');
+  ic.setInstallCorpusMode('sync');
 
   assert.deepEqual(fs.readdirSync(game).sort(), ['01.cat', '01.dat', 'X4.exe'], 'the install is untouched');
   console.log('install-corpus selftest: ok');

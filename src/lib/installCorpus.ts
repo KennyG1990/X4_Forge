@@ -120,6 +120,105 @@ export function ensureInstallCorpus(gameDir: string, cacheParent: string = insta
   }
 }
 
+// ---------------------------------------------------------------------------
+// Background mode (sidecar): never block a request and never build while a deploy runs.
+// ---------------------------------------------------------------------------
+export interface InstallCorpusStatus {
+  state: 'idle' | 'building' | 'waiting-for-deploy' | 'ready' | 'failed';
+  done: number;
+  total: number;
+  reason?: string;
+}
+export type InstallCorpusResolution = InstallCorpusResult | { ok: false; reason: string; pending: true };
+
+let installCorpusMode: 'sync' | 'background' = 'sync';
+let deployDepth = 0;
+let buildStatus: InstallCorpusStatus = { state: 'idle', done: 0, total: 0 };
+let buildRunning = false;
+let lastFailedSignature: string | undefined;
+
+/** The sidecar sets 'background'; the CLI and tests keep the synchronous default. */
+export function setInstallCorpusMode(mode: 'sync' | 'background'): void { installCorpusMode = mode; }
+export function noteInstallCorpusDeployStart(): void { deployDepth++; }
+export function noteInstallCorpusDeployEnd(): void { deployDepth = Math.max(0, deployDepth - 1); }
+export function getInstallCorpusStatus(): InstallCorpusStatus { return { ...buildStatus }; }
+/** Test helper: forget in-memory build state. */
+export function resetInstallCorpusState(): void { buildStatus = { state: 'idle', done: 0, total: 0 }; buildRunning = false; lastFailedSignature = undefined; deployDepth = 0; }
+
+const yieldToLoop = () => new Promise<void>(resolve => setImmediate(resolve));
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+async function buildInstallCorpusInBackground(gameDir: string, cacheParent: string, signature: string): Promise<void> {
+  buildRunning = true;
+  const root = path.join(cacheParent, signature);
+  const staging = path.join(cacheParent, `${signature}.staging-${process.pid}`);
+  try {
+    const plan = planCorpusFromCatalogs(gameDir);
+    buildStatus = { state: 'building', done: 0, total: plan.entries.length };
+    await fs.promises.mkdir(cacheParent, { recursive: true });
+    await fs.promises.rm(staging, { recursive: true, force: true });
+    await fs.promises.mkdir(staging, { recursive: true });
+    let written = 0;
+    for (const entry of plan.entries) {
+      while (deployDepth > 0) { buildStatus = { ...buildStatus, state: 'waiting-for-deploy' }; await sleep(500); }
+      buildStatus = { ...buildStatus, state: 'building' };
+      const out = path.join(staging, ...entry.path.split('/'));
+      if (path.relative(staging, out).startsWith('..')) continue;
+      try {
+        const data = readCatalogEntry(entry);
+        await fs.promises.mkdir(path.dirname(out), { recursive: true });
+        await fs.promises.writeFile(out, data);
+        written++;
+      } catch { /* an unreadable entry is skipped, as in the synchronous build */ }
+      buildStatus = { ...buildStatus, done: buildStatus.done + 1 };
+      if (buildStatus.done % 20 === 0) await yieldToLoop();
+    }
+    if (!fs.existsSync(path.join(staging, CORPUS_PROOF))) throw new Error('The game catalogs did not contain libraries/scriptproperties.xml.');
+    await fs.promises.writeFile(path.join(staging, MARKER), `${written} files
+`);
+    await fs.promises.rm(root, { recursive: true, force: true });
+    await fs.promises.rename(staging, root);
+    for (const name of await fs.promises.readdir(cacheParent)) {
+      if (name !== signature && /^[0-9a-f]{24}(\.staging-\d+)?$/.test(name)) await fs.promises.rm(path.join(cacheParent, name), { recursive: true, force: true });
+    }
+    buildStatus = { state: 'ready', done: written, total: plan.entries.length };
+    lastFailedSignature = undefined;
+  } catch (error) {
+    try { await fs.promises.rm(staging, { recursive: true, force: true }); } catch { /* best effort */ }
+    lastFailedSignature = signature;
+    buildStatus = { state: 'failed', done: 0, total: 0, reason: error instanceof Error ? error.message : String(error) };
+  } finally {
+    buildRunning = false;
+  }
+}
+
+/**
+ * Resolve the install-catalog corpus. 'sync' (CLI, tests) builds inline. 'background' (sidecar) returns an existing
+ * cache at once, otherwise starts an asynchronous build (never while a deploy runs) and reports `pending`.
+ */
+export function resolveInstallCorpus(gameDir: string, cacheParent: string = installCorpusCacheRoot()): InstallCorpusResolution {
+  if (installCorpusMode === 'sync') return ensureInstallCorpus(gameDir, cacheParent);
+  if (!gameDir || !fs.existsSync(gameDir)) return { ok: false, reason: 'The X4 install folder is not set or does not exist.' };
+  const signature = installCatalogSignature(gameDir);
+  if (!signature) return { ok: false, reason: 'No game catalogs (.cat/.dat) were found in the X4 install folder.' };
+  const root = path.join(cacheParent, signature);
+  if (fs.existsSync(path.join(root, MARKER)) && fs.existsSync(path.join(root, CORPUS_PROOF))) {
+    return { ok: true, root, reused: true, signature };
+  }
+  if (lastFailedSignature === signature && buildStatus.state === 'failed') return { ok: false, reason: buildStatus.reason || 'The reference cache build failed.' };
+  if (!buildRunning) {
+    if (deployDepth > 0) {
+      buildStatus = { state: 'waiting-for-deploy', done: 0, total: 0 };
+    } else {
+      void buildInstallCorpusInBackground(gameDir, cacheParent, signature);
+    }
+  }
+  const text = buildStatus.state === 'waiting-for-deploy'
+    ? 'Waiting for the running deploy to finish before reading the game install.'
+    : `Reading references from the game install: ${buildStatus.done} of ${buildStatus.total || '?'} files.`;
+  return { ok: false, reason: text, pending: true };
+}
+
 export function runInstallCorpusSelftest(): { pass: boolean; checks: Array<{ name: string; pass: boolean; detail?: unknown }> } {
   const checks: Array<{ name: string; pass: boolean; detail?: unknown }> = [];
   const ok = (name: string, pass: boolean, detail?: unknown) => checks.push({ name, pass, detail });

@@ -3946,7 +3946,7 @@
     {
       "id": "filesystem-writer:src/lib/installCorpus.ts",
       "kind": "filesystem-writer",
-      "owner": "ensureInstallCorpus | materializeCorpusFromCatalogs | runInstallCorpusSelftest",
+      "owner": "ensureInstallCorpus | buildInstallCorpusInBackground | materializeCorpusFromCatalogs | runInstallCorpusSelftest",
       "sourceRef": "config/durable-writers.json#/writers/53",
       "integrationBatch": "W3B1",
       "semanticClass": "durable-local-mutation",
