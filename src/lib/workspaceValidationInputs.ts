@@ -80,8 +80,16 @@ function selectDiskAuthoritativeFiles(
   const byPath = new Map<string, ProjectFile>();
   for (const file of diskFiles) byPath.set(file.path.toLowerCase(), file);
   let overrideFiles = 0;
+  const differentDiskPaths: string[] = [];
+  let differentDiskFileCount = 0;
   for (const [filePath, content] of Object.entries(files)) {
     if (!overridePaths?.has(filePath)) continue;
+    const disk = byPath.get(filePath.toLowerCase());
+    // An unsaved editor buffer that differs from the disk file is still reported as such.
+    if (disk && typeof disk.content === 'string' && disk.content !== String(content)) {
+      differentDiskFileCount++;
+      if (differentDiskPaths.length < MAX_DIFFERENT_DISK_PATHS) differentDiskPaths.push(filePath);
+    }
     byPath.set(filePath.toLowerCase(), { path: filePath, kind: classifyPath(filePath), content: String(content) });
     overrideFiles++;
   }
@@ -89,8 +97,8 @@ function selectDiskAuthoritativeFiles(
     workspaceFiles: 0,
     overrideFiles,
     diskFiles: diskFiles.filter(file => typeof file.content === 'string').length,
-    differentDiskFileCount: 0,
-    differentDiskPaths: [],
+    differentDiskFileCount,
+    differentDiskPaths,
   };
   return { byPath, origins };
 }

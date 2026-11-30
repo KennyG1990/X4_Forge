@@ -193,6 +193,7 @@ export function runWorkspaceSourceSyncSelftest(): { passed: number; total: numbe
         assert.equal(withOverride.byPath.get('md/aic_business.xml')?.content, '<mdscript name="editor"/>');
         assert.equal(withOverride.byPath.get('md/ai_influence_chat.xml')?.content, '<mdscript name="current"/>');
         assert.equal(withOverride.origins?.overrideFiles, 1);
+        assert.deepEqual(withOverride.origins?.differentDiskPaths, ['md/aic_business.xml'], 'an editor buffer that differs from disk is reported');
       },
     ],
     [
