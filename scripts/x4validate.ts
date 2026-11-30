@@ -47,6 +47,7 @@ import { isMdReferenceCoverageCheck } from "../src/lib/mdEffectiveLibraryPurpose
 import { buildValidationEvidence, MD_INITIAL_STATE_COVERAGE_CHECK, sourceInventoryGaps } from "../src/lib/validationEvidence";
 import { computeXmlQuickFixes } from "../vscode-extension/src/x4IdeFeatures";
 import { getSchemaIndex } from "../src/server/projectValidation";
+import { filterToNamedFiles, loadNamedFiles } from "../src/server/validateNamedFiles";
 import {
   renderValidationReport,
   safeValidationLog,
@@ -283,6 +284,8 @@ function printUsage() {
     "",
     "Usage:  npm run validate:mod -- \"<mod folder>\" [--json]",
     "        npm run validate:mod -- [--unpacked \"<dir>\"] [--game \"<dir>\"] [--additive-only] [--fix] \"<mod folder>\" --format text|json|sarif|github [--fail-on error|warning|info|hint]",
+    "        npm run validate:mod -- \"<source root>\" --file aiscripts/a.xml --file md/b.xml   (named files only: seconds, no deploy;",
+    "        whole-mod cross-file checks are skipped and counted, never reported as a pass)",
     "",
     "Runs: structure, cue references (cross-file + canonical corpus), MD<->Lua event wiring,",
     "XSD validation (md.xsd + aiscripts.xsd + schema-named libraries), aiscript/order lint,",
@@ -308,6 +311,7 @@ function main(): number {
       extensions: { type: "string", multiple: true },
       fix: { type: "boolean" },
       "additive-only": { type: "boolean" },
+      file: { type: "string", multiple: true },
     },
   });
   if (values.help) { printUsage(); return 0; }
@@ -333,7 +337,13 @@ function main(): number {
     applyPreferredFixesToMod(target);
   }
 
-  const load = loadProjectFromDisk(target);
+  const namedFiles = values.file ?? [];
+  if (namedFiles.length && values.fix) throw new Error("--file cannot be combined with --fix.");
+  const named = namedFiles.length ? loadNamedFiles(target, namedFiles) : undefined;
+  const load = named
+    ? { project: named.project, root: target, loaded: named.loaded,
+        skipped: named.rejected.map(row => ({ path: row.path, reason: row.reason })) }
+    : loadProjectFromDisk(target);
   if (!load.project.files.length) {
     console.error(`No loadable mod files found under: ${safeValidationLog(target)}`);
     console.error("Expected an extension folder containing content.xml / md/*.xml / aiscripts/*.xml / *.lua");
@@ -379,10 +389,12 @@ function main(): number {
       fs.renameSync(tmpOverlay, overlayCacheFile);
     }
   } catch { /* non-fatal if data dir is read-only */ }
-  const flat = flattenProjectValidation(result);
+  const allFlat = flattenProjectValidation(result);
+  const namedView = named ? filterToNamedFiles(allFlat, named.loaded) : undefined;
+  const flat = namedView ? namedView.findings : allFlat;
   const failOn = threshold as ValidationSeverity;
   const gated = values.format !== undefined || values["fail-on"] !== undefined;
-  const passed = result.ok && (!gated || !flat.some(finding => validationSeverity[finding.severity] >= validationSeverity[failOn]));
+  const passed = (namedView ? !flat.some(finding => finding.severity === "error") : result.ok) && (!gated || !flat.some(finding => validationSeverity[finding.severity] >= validationSeverity[failOn]));
 
   const evidence = load.skipped.length || !result.evidence ? buildValidationEvidence(load.project, flat, [
     ...(result.evidence?.coverage.gaps || []),
@@ -392,9 +404,14 @@ function main(): number {
   if (values.format !== undefined) {
     console.log(renderValidationReport(values.format as ValidationReportFormat, target, load.loaded, evidence, result.ok, passed, failOn, cliLimitations));
   } else if (values.json) {
-    console.log(stringifyValidationJson({ target, loaded: load.loaded, skipped: load.skipped, ...result, evidence, flat }, 2));
+    console.log(stringifyValidationJson({ target, loaded: load.loaded, skipped: load.skipped, ...result, evidence, flat, ...(namedView ? { namedFiles: { rejected: named!.rejected, skipped: namedView.skipped } } : {}) }, 2));
   } else {
     printHumanReport(target, load.project.id, load.skipped.length, result, flat, Boolean(cliCorpus.references));
+    if (named && namedView) {
+      console.log(`
+Named-file scope: ${named.loaded.length} checked, ${named.rejected.length} rejected; ${namedView.skipped.wholeModFindings} whole-mod finding(s) not judged on a subset (run the full validate or deploy for those).`);
+      for (const row of named.rejected) console.log(`  rejected ${safeValidationLog(row.path)}: ${row.reason}`);
+    }
     if (values["fail-on"] !== undefined) console.log(`Severity gate (${failOn}): ${passed ? "PASS" : "FAIL"}`);
   }
   return passed ? 0 : 1;

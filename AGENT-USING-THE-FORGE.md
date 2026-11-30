@@ -322,6 +322,23 @@ Version these *with the mod*, not in a scratch directory — a committed script 
 | `logsweep.py` | new runtime errors in the game log since the last deploy |
 | `*_test.py` | unit tests for pure logic — the only gate that ever catches a real bug pre-runtime |
 
+### Fast check of named files (seconds, no deploy)
+
+Run the Forge's XSD plus AI/MD lint on just the files you changed, straight from your source tree. It uses the
+same engine and the same diagnostic codes as the deploy verdict (for example `XSD_ILLEGAL_CHILD` and
+`aiscript.resume_label_unresolved`), so a Forge-only error surfaces before a long project-gate run:
+
+```
+npm run validate:mod -- "<source root>" --file aiscripts/order.x.xml --file md/y.xml [--unpacked "<unpacked X4>"] [--format json]
+```
+
+Paths are relative to the source root (or absolute inside it); anything outside the root is rejected and listed.
+Exit 0 means no errors in the named files, 1 means errors, 2 means a usage failure. Checks that need the whole mod
+(cross-file cue references, MD/Lua event coverage, project structure) are not judged on a subset: they are counted in
+the "Named-file scope" line and in `namedFiles.skipped` of the JSON output, never reported as a pass. Pass
+`--unpacked` (or set `X4_REFERENCE_ROOT`) so the MD schema and game-object reference checks run; the report states
+when they are unavailable. Run the full validate or deploy before you ship.
+
 ---
 
 ## 7. The discipline that matters most
