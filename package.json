@@ -60,6 +60,8 @@
     "test:install-corpus": "tsx scripts/install-corpus.selftest.ts",
     "highway:check": "tsx scripts/x4highway-check.ts",
     "test:highway-endpoints": "tsx scripts/x4highway-check.ts --selftest",
+    "knowledge:pull": "tsx scripts/x4knowledge-pull.ts",
+    "test:knowledge-wiki": "tsx scripts/knowledge-wiki.selftest.ts",
     "test:validate-named-files": "tsx scripts/validate-named-files.selftest.ts",
     "test:project-validation-overlay": "tsx scripts/project-validation-overlay.selftest.ts",
     "test:disk-authority": "tsx src/lib/workspaceSourceSync.selftest.ts",
