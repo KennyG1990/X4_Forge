@@ -77,6 +77,29 @@ try {
     fs.appendFileSync(widgetLog, loadLine);
     checks.exactLoadClearsHistoricalWidgetFault = readWidget().load?.fault === false;
 
+    // #57: a deploy-anchored load record survives more than one scan window of later log growth,
+    // and a fresh reader (sidecar restart) catches up from the recorded deploy boundary.
+    const anchoredLog = path.join(root, 'anchored.log');
+    fs.writeFileSync(anchoredLog, 'pre-deploy line\n'.repeat(100));
+    const anchoredStat = fs.statSync(anchoredLog);
+    const anchoredFence = { at: new Date(Date.now() + 60_000).toISOString(), boundary: {
+      logPath: anchoredLog, fileIdentity: `dev:${anchoredStat.dev}:ino:${anchoredStat.ino}`, offset: anchoredStat.size } };
+    const readAnchored = (owner = '') => readGameLogLoadEvidence(anchoredLog, [deploy.modId], line => line === 'owned fault', anchoredFence, owner);
+    fs.appendFileSync(anchoredLog, `[General] Loading extension ${deploy.modId}\n`);
+    const loadOffset = anchoredStat.size;
+    checks.anchoredLoadIsRead = readAnchored().load?.offset === loadOffset;
+    fs.appendFileSync(anchoredLog, 'ordinary engine line\n'.repeat(900_000));
+    const grown = readAnchored();
+    checks.anchoredLoadSurvivesWindowGrowth = grown.load?.offset === loadOffset && grown.load.fault === false && grown.coverageLimited;
+    const caughtUp = readAnchored();
+    checks.anchoredReaderCatchesUpToCompleteCoverage = caughtUp.load?.offset === loadOffset && !caughtUp.coverageLimited;
+    const restarted = readAnchored('fresh_reader_subject');
+    checks.freshReaderStartsAtDeployBoundary = restarted.from === loadOffset && restarted.load?.offset === loadOffset
+      && restarted.coverageLimited;
+    checks.freshReaderReachesCompleteCoverage = !readAnchored('fresh_reader_subject').coverageLimited;
+    fs.appendFileSync(anchoredLog, 'owned fault\n');
+    checks.anchoredFaultAfterCatchUpIsLatched = readAnchored().load?.fault === true && readAnchored('fresh_reader_subject').load?.fault === true;
+
     const bootLog = path.join(root, 'lua-boot.log');
     const bootFiles = ['ui/observed.lua', 'ui/silent.lua'];
     const bootManifest = readLuaBootManifest(JSON.stringify({ version: 1, files: bootFiles }),

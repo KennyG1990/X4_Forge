@@ -120,8 +120,16 @@ function scanGameLog<T>(file: string, cacheKey: string, fold: GameLogEvidenceFol
     // An unavailable deploy fence can only authorize evidence appended after the first observation.
     if (continuous && floor === null) floor = prior.floor ?? prior.size;
     if (revisionFloor !== null) floor = Math.max(floor ?? 0, revisionFloor);
-    const reuse = !revised && continuous && prior.floor === floor && size - prior.next <= SCAN_BYTES;
-    const start = reuse ? prior.next : Math.max(floor ?? size, size - SCAN_BYTES);
+    const sameCursor = !revised && continuous && prior.floor === floor;
+    // #57: a deploy-anchored projection never jumps over evidence it has not read. When the log
+    // grew by more than one window since the last read, or a fresh reader starts far behind a
+    // trusted deploy boundary, it catches up from where coverage stopped, one bounded window per
+    // read, and reports limited coverage until it reaches the end. Jumping to the newest window
+    // dropped the latest load record, so seenByX4 / loadedCleanly decayed in long sessions.
+    const anchored = !!deploy && (newLog || !!trustedBoundary) && floor !== null;
+    const reuse = sameCursor && (size - prior.next <= SCAN_BYTES || anchored);
+    const start = reuse ? prior.next : anchored ? floor : Math.max(floor ?? size, size - SCAN_BYTES);
+    const scanEnd = Math.min(size, start + SCAN_BYTES);
     const from = reuse ? prior.from : start;
     let evidence = reuse ? fold.copy(prior.evidence) : fold.initial();
     let next = start;
@@ -130,7 +138,7 @@ function scanGameLog<T>(file: string, cacheKey: string, fold: GameLogEvidenceFol
     let bytesScanned = 0;
 
     if (floor !== null && size > start) {
-      const data = readBytes(fd, start, size - start);
+      const data = readBytes(fd, start, scanEnd - start);
       bytesScanned = data.length;
       for (let at = 0; at < data.length;) {
         const newline = data.indexOf(10, at);
@@ -142,7 +150,7 @@ function scanGameLog<T>(file: string, cacheKey: string, fold: GameLogEvidenceFol
         }
         if (newline === -1) {
           discardingLine ||= oversized;
-          next = discardingLine ? size : start + at;
+          next = discardingLine ? scanEnd : start + at;
           break;
         }
         if (!discardingLine && !oversized) {
