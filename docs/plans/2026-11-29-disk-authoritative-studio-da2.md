@@ -33,3 +33,13 @@ Lane: FULL | Status: see the owning issue checkpoint
 
 ## Rollback
 Revert this commit. The registry records written by auto-refresh are ordinary CAS commits with receipt recoveries, plus the archive file.
+
+## Scale follow-up (DA-2 scale, 2026-11-30)
+A real large mod (about 3.4 MB of MD, about 90 MB of sanitized workspace JSON) exposed four limits that the first unit did not meet:
+- The registry refused the workspace (16 MiB cap) and receipt-owned replacement refused its recovery (32 MiB cap). `WORKSPACE_REGISTRY_MAX_BYTES` and the new `RECOVERY_MAX_WORKSPACE_STATE_BYTES` are now 256 MiB; the file and directory recovery budget stays 32 MiB.
+- Every refresh archived a full copy. `shouldArchiveReplacedCopy` now archives only `legacy-stamp` or edited copies; a clean disk import holds nothing that disk does not.
+- A 90 MB refresh blocked the sidecar for 1.5 to 2 minutes. Mods whose MD + AI script sources exceed `LARGE_SOURCE_SCRIPT_BYTES` (1 MiB) no longer refresh on their own: status reports `largeSource` and withholds `canAutoSync`, and the Studio offers a one-click "Load disk version". Small mods keep refreshing on their own.
+- A large load must not stall a deploy. While a deploy holds or waits for the folder's source claim, status reports `deployActive`, the button is disabled, and large `mod-folder/import` and large workspace replacements refuse with `409 DEPLOY_IN_PROGRESS`.
+- Deploy snapshots under `<staging>/.snapshots` keep the newest 5 (`DEPLOY_SNAPSHOT_RETENTION`, owner rule 2026-11-29), down from 30.
+
+A separate correctness fix found by the full e2e run: when a stale copy validates on disk files, an unsaved editor buffer that differs from disk is still listed in `differentDiskPaths`.

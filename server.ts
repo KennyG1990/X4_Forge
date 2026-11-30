@@ -131,6 +131,9 @@ import {
   mayRefreshFromDiskWithoutAsking,
   shouldArchiveReplacedCopy,
   workspaceImportSubstanceHash,
+  isLargeScriptSource,
+  scriptSourceBytes,
+  DEPLOY_SNAPSHOT_RETENTION,
   type DiskContentMeta,
   type SourceReimportTarget,
   type WorkspaceSourceSyncStatus,
@@ -1987,6 +1990,23 @@ function sourceOperationKeys(req: express.Request): string[] {
     }
   }
   return [...new Set(keys)];
+}
+
+/**
+ * DA-2 scale: true while a deploy holds, or waits for, the source-coordination claim on this
+ * folder. Large disk loads refuse to start then, so they never stall a running deploy.
+ */
+/** Request bodies above this size are large-workspace replaces (a large mod's graph). */
+const LARGE_WORKSPACE_REPLACE_BYTES = 8 * 1024 * 1024;
+
+function deployHoldsSource(sourceDir: string): boolean {
+  try {
+    const status = forgeSourceCoordinator.status([canonicalSourceKey(sourceDir)]);
+    return [...(status.active || []), ...(status.waiting || [])]
+      .some(claim => /\/deploy/.test(String((claim as { owner?: { operation?: string } }).owner?.operation || '')));
+  } catch {
+    return false;
+  }
 }
 
 function coordinatedSourceOperation(handler: (req: express.Request, res: express.Response, lease?: ProjectCheckSourceLease) => unknown): express.RequestHandler {
@@ -7602,7 +7622,10 @@ app.get("/api/agent/status", async (req, res) => {
               }
             }
           } catch { /* leave diskMeta null if unreadable */ }
-          const canAutoSync = mayRefreshFromDiskWithoutAsking(localEditState) && Boolean(reimportTarget);
+          const scriptBytes = scriptSourceBytes(entries);
+          const largeSource = isLargeScriptSource(scriptBytes);
+          const deployActive = deployHoldsSource(sourceDir);
+          const canAutoSync = mayRefreshFromDiskWithoutAsking(localEditState) && Boolean(reimportTarget) && !largeSource;
           const versionDrifted = isContentVersionDrifted(diskMeta?.version, ws?.version);
           const targetPayload = reimportTarget ?? { root: 'workspace', path: path.basename(sourceDir) };
           sourceSync = current === stampedHash
@@ -7618,6 +7641,9 @@ app.get("/api/agent/status", async (req, res) => {
                 canAutoSync,
                 versionDrifted,
                 reimportTarget,
+                scriptBytes,
+                largeSource,
+                deployActive,
               }
             : {
                 known: true,
@@ -7631,6 +7657,9 @@ app.get("/api/agent/status", async (req, res) => {
                 canAutoSync,
                 versionDrifted,
                 reimportTarget,
+                scriptBytes,
+                largeSource,
+                deployActive,
               };
         }
       } catch (error: any) {
@@ -10645,6 +10674,15 @@ app.post("/api/agent/workspace", async (req, res) => {
     const record = requestWorkspace(req);
     res.locals.apiSubject = workspaceRecordSubject(record);
     const { workspace, expectedVersion, expectedHead, expectedSnapshotHash, dryRun, force } = req.body || {};
+    const incomingDir = typeof workspace?.sourceStamp?.dir === 'string' ? workspace.sourceStamp.dir : '';
+    if (dryRun !== true && incomingDir && Number(req.headers['content-length'] || 0) > LARGE_WORKSPACE_REPLACE_BYTES
+      && deployHoldsSource(incomingDir)) {
+      return res.status(409).json({
+        success: false,
+        code: 'DEPLOY_IN_PROGRESS',
+        error: 'A deploy is using this mod folder. Replace the large workspace after it finishes, so the write cannot stall the deploy.',
+      });
+    }
     const actor = (req as any).__actor as RequestActor | undefined;
     let preflightFailure: WorkspaceMutationResult | undefined;
     let preflightKind: 'body' | 'scope' | undefined;
@@ -11929,6 +11967,13 @@ app.post("/api/agent/mod-folder/import", coordinatedSourceOperation((req, res) =
     }
     const prior = resolveWorkspaceAuthority(req, res, false);
     if (res.headersSent) return;
+    if (deployHoldsSource(r.abs) && isLargeScriptSource(scriptSourceBytes(fingerprintModFolder(r.abs)))) {
+      return res.status(409).json({
+        success: false,
+        code: 'DEPLOY_IN_PROGRESS',
+        error: 'A deploy is using this mod folder. Load the disk version after it finishes, so the load cannot stall the deploy.',
+      });
+    }
     const { workspace, report } = importModFolder(r.abs, prior?.workspace);
     if (report.totalFiles === 0 || !workspace.contentOriginal?.trim()) {
       return res.status(400).json({
@@ -21113,7 +21158,8 @@ function compileWorkspaceToFolder(
       );
       const names = fs.readdirSync(snapDir).filter(name => name.startsWith('snapshot_') && name.endsWith('.json'));
       names.sort();
-      const MAX_SNAPSHOTS = 30;
+      // Owner rule (2026-11-29): every successful deploy keeps exactly the newest 5 snapshots.
+      const MAX_SNAPSHOTS = DEPLOY_SNAPSHOT_RETENTION;
       for (let i = 0; i < names.length - MAX_SNAPSHOTS; i++) {
         fs.unlinkSync(path.join(snapDir, names[i]));
       }

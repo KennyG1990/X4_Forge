@@ -4,14 +4,23 @@
  */
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DestructiveRecoveryStore, RECOVERY_MAX_WORKSPACE_BYTES, RECOVERY_MAX_WORKSPACE_STATE_BYTES } from './destructiveRecovery';
+import { WORKSPACE_REGISTRY_MAX_BYTES } from './workspaceRegistry';
 import { sanitizeWorkspace, type ModWorkspace } from '../types';
 import {
   classifyDiskFileCounts,
   classifyLocalEditState,
   decideDiskSyncAction,
   isContentVersionDrifted,
+  DEPLOY_SNAPSHOT_RETENTION,
+  isLargeScriptSource,
   isStampBehindDisk,
+  LARGE_SOURCE_SCRIPT_BYTES,
   mayRefreshFromDiskWithoutAsking,
+  scriptSourceBytes,
   shouldArchiveReplacedCopy,
   workspaceImportSubstanceHash,
   type WorkspaceSourceSyncStatus,
@@ -159,7 +168,97 @@ export function runWorkspaceSourceSyncSelftest(): { passed: number; total: numbe
         assert.equal(shouldArchiveReplacedCopy(legacy, refreshed), true);
         assert.equal(shouldArchiveReplacedCopy(refreshed, refreshed), false);
         assert.equal(shouldArchiveReplacedCopy(legacy, { sourceStamp: { dir: 'D:\\Other', hash: 'x', at: '' } }), false);
-        assert.equal(shouldArchiveReplacedCopy({}, refreshed), false);
+        assert.equal(shouldArchiveReplacedCopy(null, refreshed), false);
+      },
+    ],
+    [
+      // DA-2 scale: the owner's mod refreshes on every deploy at about 90 MB. Only the first
+      // (legacy) copy is archived; later clean copies are disk imports and are not.
+      'owner_case_repeated_refreshes_archive_only_the_legacy_copy',
+      () => {
+        const ws = makeBaseWorkspace();
+        const legacy: ModWorkspace = {
+          ...ws,
+          version: '201',
+          sourceStamp: { dir: ws.sourceStamp!.dir, hash: 'fad0d9eea1f9dc9f:125', at: '2026-10-22T04:12:54.220Z' },
+        };
+        const importAt = (version: string, hash: string): ModWorkspace => {
+          const imported: ModWorkspace = { ...ws, version, sourceStamp: { dir: ws.sourceStamp!.dir, hash, at: '2026-11-30T00:00:00.000Z' } };
+          return { ...imported, sourceStamp: { ...imported.sourceStamp!, importedWorkspaceHash: workspaceImportSubstanceHash(imported) } };
+        };
+        let current = legacy;
+        let archives = 0;
+        const fingerprints = ['38dedf0633f15558:800', '48dedf0633f15558:801', '58dedf0633f15558:802', '68dedf0633f15558:803', '78dedf0633f15558:804'];
+        fingerprints.forEach((hash, i) => {
+          const next = importAt(String(360 + i), hash);
+          // Every refresh of a clean or legacy copy is allowed without asking.
+          assert.equal(mayRefreshFromDiskWithoutAsking(classifyLocalEditState(current)), true);
+          if (shouldArchiveReplacedCopy(current, next)) archives += 1;
+          current = next;
+        });
+        assert.equal(archives, 1, 'five refreshes archive only the original legacy copy');
+        const edited: ModWorkspace = { ...current, description: 'edited in the Studio' };
+        assert.equal(classifyLocalEditState(edited), 'local-edits');
+        assert.equal(shouldArchiveReplacedCopy(edited, importAt('370', '88dedf0633f15558:805')), true, 'edited copies are archived');
+      },
+    ],
+    [
+      // Owner decision: large mods load by button; small mods keep refreshing on their own.
+      'large_sources_load_by_button_and_small_sources_auto_refresh',
+      () => {
+        const aiLiveLike = [
+          { path: 'md/ai_influence_chat.xml', size: 2_400_000 },
+          { path: 'md/aic_business.xml', size: 600_000 },
+          { path: 'aiscripts/order.aic.x.xml', size: 77_000 },
+          { path: 'ui/addons/big.lua', size: 9_000_000 },
+        ];
+        assert.equal(scriptSourceBytes(aiLiveLike), 3_077_000, 'only MD and AI script XML count');
+        assert.equal(isLargeScriptSource(scriptSourceBytes(aiLiveLike)), true);
+        assert.equal(isLargeScriptSource(scriptSourceBytes([{ path: 'md/small.xml', size: 40_000 }])), false);
+        assert.equal(isLargeScriptSource(LARGE_SOURCE_SCRIPT_BYTES), false);
+        assert.equal(isLargeScriptSource(LARGE_SOURCE_SCRIPT_BYTES + 1), true);
+        const ws = makeBaseWorkspace();
+        const args = {
+          workspace: ws, hasUnsavedLocalDirty: false, queuedSyncs: 0, syncConflict: false,
+          inFlightReload: false, dismissedDiskHash: null, lastFailedAutoReloadHash: null,
+        };
+        // The server withholds canAutoSync for a large source: the Studio offers the button.
+        assert.equal(decideDiskSyncAction({ ...args, sourceSync: makeDriftStatus({ canAutoSync: false, largeSource: true }) }), 'prompt-banner');
+        assert.equal(decideDiskSyncAction({ ...args, sourceSync: makeDriftStatus({ largeSource: false }) }), 'auto-reload');
+        assert.equal(DEPLOY_SNAPSHOT_RETENTION, 5, 'deploy snapshots keep the newest 5');
+      },
+    ],
+    [
+      'owner_case_workspace_limits_hold_a_90_mb_mod',
+      () => {
+        const aiLiveSanitizedBytes = 90_296_394; // measured fresh import of the owner's mod
+        assert.ok(WORKSPACE_REGISTRY_MAX_BYTES >= aiLiveSanitizedBytes * 2, 'registry accepts the mod with headroom');
+        assert.ok(RECOVERY_MAX_WORKSPACE_STATE_BYTES >= WORKSPACE_REGISTRY_MAX_BYTES, 'every accepted workspace can be replaced reversibly');
+        assert.equal(RECOVERY_MAX_WORKSPACE_BYTES, 32 * 1024 * 1024, 'file and directory recovery budget is unchanged');
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'forge-da2-recovery-'));
+        try {
+          const store = new DestructiveRecoveryStore({ root });
+          const big = { name: 'large', blob: 'x'.repeat(RECOVERY_MAX_WORKSPACE_BYTES + 1024) };
+          const record = store.createWorkspace({
+            workspaceId: 'ws_0123456789abcdef01234567',
+            beforeWorkspace: big,
+            beforeHash: 'aaaaaaaaaaaaaaaa',
+            beforeSnapshotHash: 'bbbbbbbbbbbbbbbb',
+            expectedCurrentHash: 'cccccccccccccccc',
+            expectedCurrentSnapshotHash: 'dddddddddddddddd',
+            summary: 'above the old 32 MiB cap',
+          });
+          assert.equal(record.status, 'ready');
+          const read = store.read(record.id);
+          assert.ok(read.ok && (read.record as { beforeWorkspace?: { blob?: string } }).beforeWorkspace?.blob?.length === big.blob.length);
+          const smallStore = new DestructiveRecoveryStore({ root: path.join(root, 'small'), maxWorkspaceBytes: 256 });
+          assert.throws(() => smallStore.createWorkspace({
+            workspaceId: 'ws_0123456789abcdef01234567', beforeWorkspace: { blob: 'y'.repeat(512) },
+            beforeHash: 'a', beforeSnapshotHash: 'b', expectedCurrentHash: 'c', expectedCurrentSnapshotHash: 'd', summary: 'capped',
+          }), /exceeds 256 bytes/);
+        } finally {
+          fs.rmSync(root, { recursive: true, force: true });
+        }
       },
     ],
     [

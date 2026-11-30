@@ -45,6 +45,31 @@ export interface DiskFileCounts {
 
 export type LocalEditState = 'clean' | 'local-edits' | 'legacy-stamp';
 
+/**
+ * DA-2 scale (owner decision 2026-11-29): a mod whose MD + AI script sources exceed this many
+ * bytes on disk is "large". Its graph model runs to tens of MB (a 3.4 MB MD tree is a 90 MB
+ * workspace), and importing, replacing and validating it blocks the backend for minutes, so
+ * it never refreshes automatically: the Studio offers a one-click "Load disk version" instead.
+ */
+export const LARGE_SOURCE_SCRIPT_BYTES = 1024 * 1024;
+
+/** Deploy snapshots kept per mod (owner rule, 2026-11-29): the newest 5. */
+export const DEPLOY_SNAPSHOT_RETENTION = 5;
+
+export function isLargeScriptSource(scriptBytes: number | undefined | null): boolean {
+  return typeof scriptBytes === 'number' && scriptBytes > LARGE_SOURCE_SCRIPT_BYTES;
+}
+
+/** Sum of MD and AI script bytes in a source-folder fingerprint (paths are mod-relative). */
+export function scriptSourceBytes(entries: ReadonlyArray<{ path: string; size?: number }>): number {
+  let total = 0;
+  for (const entry of entries) {
+    const norm = String(entry.path || '').replace(/\\/g, '/').toLowerCase();
+    if ((norm.startsWith('md/') || norm.startsWith('aiscripts/')) && norm.endsWith('.xml')) total += Number(entry.size) || 0;
+  }
+  return total;
+}
+
 export interface WorkspaceSourceSyncStatus {
   known: boolean;
   inSync?: boolean;
@@ -57,6 +82,11 @@ export interface WorkspaceSourceSyncStatus {
   canAutoSync?: boolean;
   versionDrifted?: boolean;
   reimportTarget?: SourceReimportTarget | null;
+  /** MD + AI script bytes on disk; above LARGE_SOURCE_SCRIPT_BYTES the mod loads by button. */
+  scriptBytes?: number;
+  largeSource?: boolean;
+  /** A deploy holds or waits for this source; a large load must not start now. */
+  deployActive?: boolean;
 }
 
 export type DiskSyncDecision = 'none' | 'auto-reload' | 'prompt-banner';
@@ -107,19 +137,22 @@ export function isStampBehindDisk(stampHash: string | undefined | null, currentD
 /**
  * A workspace replacement that re-stamps the same source folder with a different
  * fingerprint replaces a copy taken from an older disk state. That replaced copy is
- * archived before the write so it stays recoverable.
+ * archived before the write so it stays recoverable, unless it is a clean disk import:
+ * a copy with no Studio edits holds nothing the mod's own history does not, and archiving
+ * it on every refresh of a large mod would add a full copy per deploy (DA-2 scale).
  */
 export function shouldArchiveReplacedCopy(
-  before: Pick<ModWorkspace, 'sourceStamp'> | null | undefined,
+  before: ModWorkspace | null | undefined,
   next: Pick<ModWorkspace, 'sourceStamp'> | null | undefined,
 ): boolean {
   const beforeStamp = before?.sourceStamp;
   const nextStamp = next?.sourceStamp;
   const beforeDir = normalizedSourceDir(beforeStamp?.dir);
   if (!beforeDir || beforeDir !== normalizedSourceDir(nextStamp?.dir)) return false;
-  return typeof beforeStamp?.hash === 'string' && beforeStamp.hash.length > 0
+  const restamped = typeof beforeStamp?.hash === 'string' && beforeStamp.hash.length > 0
     && typeof nextStamp?.hash === 'string' && nextStamp.hash.length > 0
     && beforeStamp.hash !== nextStamp.hash;
+  return restamped && Boolean(before) && classifyLocalEditState(before as ModWorkspace) !== 'clean';
 }
 
 /**

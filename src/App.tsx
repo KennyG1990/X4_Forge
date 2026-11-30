@@ -3422,7 +3422,11 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
                 <span className="font-semibold text-amber-200">
                   {!sourceSync.reimportTarget
                     ? 'The mod folder on disk is unavailable'
-                    : 'The mod changed on disk while the Studio has unsaved edits'}
+                    : sourceSync.localEditState === 'local-edits'
+                      ? 'The mod changed on disk while the Studio has unsaved edits'
+                      : sourceSync.largeSource
+                        ? 'The mod changed on disk. It is large, so the Studio loads it when you ask'
+                        : 'The mod changed on disk'}
                 </span>
                 {sourceSync.versionDrifted && sourceSync.diskMeta?.version && (
                   <span className="font-mono text-amber-300/90">
@@ -3434,7 +3438,11 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
                     ? 'Source folder unavailable'
                     : sourceSync.localEditState === 'local-edits'
                       ? 'Unsaved Studio edits'
-                      : 'Automatic refresh paused'}
+                      : sourceSync.deployActive
+                        ? 'A deploy is running'
+                        : sourceSync.largeSource
+                          ? 'Large mod'
+                          : 'Automatic refresh paused'}
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -3442,16 +3450,19 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
                   <button
                     type="button"
                     data-testid="disk-source-reload-btn"
-                    disabled={diskSyncBusy}
+                    disabled={diskSyncBusy || Boolean(sourceSync.deployActive)}
+                    title={sourceSync.deployActive ? 'A deploy is using this mod folder; load after it finishes.' : undefined}
                     onClick={() => {
-                      if (sourceSync.reimportTarget) {
+                      if (sourceSync.reimportTarget && !sourceSync.deployActive) {
                         void reloadWorkspaceFromDisk(sourceSync.reimportTarget, 'manual', sourceSync.currentHash);
                       }
                     }}
                     className="inline-flex items-center gap-1 rounded border border-amber-400/45 bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30 cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3 w-3 ${diskSyncBusy ? 'animate-spin' : ''}`} />
-                    {diskSyncBusy ? 'Loading…' : 'Load disk version (Studio copy is archived)'}
+                    {diskSyncBusy ? 'Loading…' : sourceSync.localEditState === 'local-edits' || sourceSync.localEditState === 'legacy-stamp'
+                      ? 'Load disk version (Studio copy is archived)'
+                      : 'Load disk version'}
                   </button>
                 )}
                 <button
@@ -3462,7 +3473,7 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
                   className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white cursor-pointer disabled:opacity-50"
                 >
                   <X className="h-3 w-3" />
-                  Not now: keep my unsaved Studio edits
+                  {sourceSync.localEditState === 'local-edits' ? 'Not now: keep my unsaved Studio edits' : 'Not now'}
                 </button>
               </div>
             </div>

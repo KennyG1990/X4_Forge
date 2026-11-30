@@ -31,7 +31,11 @@ const REGISTRY_SCHEMA = 1;
 const INDEX_FILE = 'workspace-registry.json';
 const RECORD_DIR = 'workspaces';
 export const WORKSPACE_REGISTRY_MAX_RECORDS = 50;
-export const WORKSPACE_REGISTRY_MAX_BYTES = 16 * 1024 * 1024;
+/**
+ * DA-2 scale (#140): a folder-backed import of a large real mod is about 90 MB of sanitized
+ * JSON (25k graph nodes). 16 MiB refused every disk refresh of such a mod.
+ */
+export const WORKSPACE_REGISTRY_MAX_BYTES = 256 * 1024 * 1024;
 
 export interface WorkspaceRecord extends PersistedWorkspaceState {
   schema: typeof REGISTRY_SCHEMA;

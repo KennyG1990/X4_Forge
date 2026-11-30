@@ -18,7 +18,13 @@ import { atomicWriteFile, atomicWriteJson } from './workspaceState';
 export const RECOVERY_SCHEMA = 1;
 export const RECOVERY_MAX_ENTRIES = 12;
 export const RECOVERY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+/** File / directory recovery budget (also the per-file reversible-delete budget). */
 export const RECOVERY_MAX_WORKSPACE_BYTES = 32 * 1024 * 1024;
+/**
+ * Whole-workspace state recovery budget (receipt-owned replace/undo). Matches the registry's
+ * workspace limit so every workspace the registry accepts can be replaced reversibly.
+ */
+export const RECOVERY_MAX_WORKSPACE_STATE_BYTES = 256 * 1024 * 1024;
 export const RECOVERY_MAX_DEPLOY_BYTES = 512 * 1024 * 1024;
 export const RECOVERY_DUPLICATE_CONFLICT = 'RECOVERY_DUPLICATE_CONFLICT';
 
@@ -83,6 +89,8 @@ export interface RecoveryStoreOptions {
   maxEntries?: number;
   maxAgeMs?: number;
   maxWorkspaceBytes?: number;
+  /** Whole-workspace state recoveries; defaults to RECOVERY_MAX_WORKSPACE_STATE_BYTES. */
+  maxWorkspaceStateBytes?: number;
   maxDeployBytes?: number;
   now?: () => number;
 }
@@ -223,6 +231,7 @@ export class DestructiveRecoveryStore {
   private readonly maxEntries: number;
   private readonly maxAgeMs: number;
   private readonly maxWorkspaceBytes: number;
+  private readonly maxWorkspaceStateBytes: number;
   private readonly maxDeployBytes: number;
   private readonly now: () => number;
 
@@ -231,6 +240,8 @@ export class DestructiveRecoveryStore {
     this.maxEntries = options.maxEntries ?? RECOVERY_MAX_ENTRIES;
     this.maxAgeMs = options.maxAgeMs ?? RECOVERY_MAX_AGE_MS;
     this.maxWorkspaceBytes = options.maxWorkspaceBytes ?? RECOVERY_MAX_WORKSPACE_BYTES;
+    this.maxWorkspaceStateBytes = options.maxWorkspaceStateBytes
+      ?? (options.maxWorkspaceBytes !== undefined ? options.maxWorkspaceBytes : RECOVERY_MAX_WORKSPACE_STATE_BYTES);
     this.maxDeployBytes = options.maxDeployBytes ?? RECOVERY_MAX_DEPLOY_BYTES;
     this.now = options.now ?? (() => Date.now());
   }
@@ -370,7 +381,7 @@ export class DestructiveRecoveryStore {
     if (!/^ws_[a-f0-9]{24}$/i.test(input.workspaceId)) throw new Error('Workspace recovery workspaceId is malformed.');
     const serialized = JSON.stringify(input.beforeWorkspace);
     const bytes = Buffer.byteLength(serialized, 'utf8');
-    if (bytes > this.maxWorkspaceBytes) throw new Error(`Workspace recovery exceeds ${this.maxWorkspaceBytes} bytes.`);
+    if (bytes > this.maxWorkspaceStateBytes) throw new Error(`Workspace recovery exceeds ${this.maxWorkspaceStateBytes} bytes.`);
 
     const replay = this.findExplicitWorkspaceReplay(input);
     if (replay) return replay;

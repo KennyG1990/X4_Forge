@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sourceFingerprint": "583a2d734b12650f5a1353c00272d805af73d261d1b3b6ab0e4fcdcddf45d003",
+  "sourceFingerprint": "e617c1cdb32bb7648d126e37b052bc4e65391ec8208a46214fef32cb477cd73f",
   "policy": "Every raw production filesystem mutation source is count-pinned here. Authoritative files use atomic sibling promotion; stronger tree, archive, append-log, SQLite, retention, ephemeral, and fixture contracts remain explicit exceptions.",
   "writers": [
     {
@@ -244,6 +244,21 @@
       ],
       "rationale": "Builds temporary fake game, corpus, and Dev scratch path-role fixtures, including junction and marker refusals.",
       "failureContract": "No configured path is read or written and the unique temporary root is removed."
+    },
+    {
+      "file": "src/lib/workspaceSourceSync.selftest.ts",
+      "calls": {
+        "rmSync": 1,
+        "mkdtempSync": 1
+      },
+      "categories": [
+        "fixture-only"
+      ],
+      "owners": [
+        "runWorkspaceSourceSyncSelftest"
+      ],
+      "rationale": "The DA-2 scale check writes one workspace recovery larger than 32 MiB into a temporary recovery root to prove the whole-workspace budget.",
+      "failureContract": "The temporary root is removed in a finally block; no production path is touched."
     },
     {
       "file": "src/lib/platformRelease.ts",
