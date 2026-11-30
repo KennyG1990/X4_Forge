@@ -396,7 +396,7 @@ function main(): number {
   const gated = values.format !== undefined || values["fail-on"] !== undefined;
   const passed = (namedView ? !flat.some(finding => finding.severity === "error") : result.ok) && (!gated || !flat.some(finding => validationSeverity[finding.severity] >= validationSeverity[failOn]));
 
-  const evidence = load.skipped.length || !result.evidence ? buildValidationEvidence(load.project, flat, [
+  const evidence = load.skipped.length || !result.evidence || namedView ? buildValidationEvidence(load.project, flat, [
     ...(result.evidence?.coverage.gaps || []),
     ...sourceInventoryGaps(load.skipped),
   ]) : result.evidence;

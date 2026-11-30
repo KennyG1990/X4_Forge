@@ -61,7 +61,12 @@ cd <REPO> && npm run build && node dist/server.cjs &        # prod bundle on :30
 cd <REPO> && X4_FORGE_BASE=http://localhost:3000 node scripts/oracle-sweep.mjs   # N/N green (0 red)
 ```
 Cite the REAL N the sweep prints (it is runtime-discovered and grows); any red is a stop.
-Stop that server before packaging. THE e2e gate is `test:e2e` (verdict-parsed) — raw Playwright
+Stop that server before packaging.
+
+> **E2E needs the unpacked corpus (2026-11-30):** `npm run test:e2e` (both source and `X4_FORGE_E2E_MODE=compiled`) must run with
+> `X4_REFERENCE_ROOT` pointing at an unpacked X4 install, or the default `data/x4-unpacked` must exist. Without it 23 specs
+> fail ("X4 unpacked root is not a directory"), which is an environment fault, not a code regression. A single flaky spec fails the
+> verdict; re-run the whole mode once on unchanged bytes before judging. Also: no repo edits while a gate runs. THE e2e gate is `test:e2e` (verdict-parsed) — raw Playwright
 exit codes lie via the libuv teardown crash `0xC0000409`; never judge by exit code alone.
 
 ## Release sequence (publish BEFORE commit — this ordering is the rule, not a preference)

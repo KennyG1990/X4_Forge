@@ -1,0 +1,34 @@
+# Sample workflow: gate a mod repository with the X4 Forge validator (no Studio needed).
+# Copy to <your mod repo>/.github/workflows/x4-validate.yml. Guide: docs/CI-CHECKER.md
+#
+# NOT yet run in a hosted CI by this repository: treat the first run as the verification and pin
+# FORGE_REF to a release tag or commit you have reviewed.
+name: X4 mod validate
+on: [push, pull_request]
+
+env:
+  FORGE_REF: main            # pin to a tag or commit SHA
+  # Optional: a prepared unpacked X4 corpus (cache/artifact you provide; game files are not in this repo).
+  # X4_REFERENCE_ROOT: ${{ github.workspace }}/x4-unpacked
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest   # the CLI is plain Node; Windows works too
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: KennyG1990/X4_Forge
+          ref: ${{ env.FORGE_REF }}
+          path: .forge
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: .forge/package-lock.json
+      - run: npm ci --prefix .forge
+      - run: npm run build:cli --prefix .forge
+      # Whole mod. Annotations appear on the changed lines; exit 1 fails the job on any error.
+      - run: node .forge/dist/x4validate.cjs "$GITHUB_WORKSPACE" --format github --fail-on error
+      # Optional fast path on pull requests: only the files you touched.
+      # - run: node .forge/dist/x4validate.cjs "$GITHUB_WORKSPACE" --file md/my_script.xml --file aiscripts/order.my.xml --format github --fail-on error
