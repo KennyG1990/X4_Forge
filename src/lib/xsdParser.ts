@@ -8,6 +8,7 @@ import { expandIncludeChain } from './schemaRegistry';
 import { schemaLibraryToTemplates, SchemaAttribute, SchemaCategory, SchemaElement, SchemaLibrary } from './schemaTypes';
 import { MAX_PROJECT_XML_DEPTH, SAFE_XML_ENTITY_OPTIONS } from './xmlInputLimits';
 import { defaultSnapshotTempPath, resolveDevScratchRoles } from './pathRoles';
+import { ensureInstallCorpus } from './installCorpus';
 
 type AnyNode = Record<string, any>;
 
@@ -43,6 +44,11 @@ export interface XsdConfig {
    * (`.forge-builds/loose/<mod>/.snapshots`, newest 5 kept). Off (the default) writes and deletes nothing.
    */
   deploySnapshots?: boolean;
+  /**
+   * #154: when no unpacked corpus exists, read references from the game's own catalogs into a Forge-owned cache.
+   * Undefined or true = on (fallback only; a configured corpus always wins); false = off. The install is only read.
+   */
+  readReferencesFromInstall?: boolean;
 }
 
 export interface ResolvedXsdConfig extends XsdConfig {
@@ -56,6 +62,9 @@ export interface ResolvedXsdConfig extends XsdConfig {
   aiscriptsXsdPath?: string;
   aiscriptsExists?: boolean;
   x4ReferenceRoot: string;
+  /** #154: 'install-catalogs' when references come from the game's own catalogs (Forge-owned cache). */
+  referenceSource?: 'configured' | 'install-catalogs';
+  referenceNote?: string;
   x4ReferenceExists: boolean;
   modWorkspacePath?: string;
   filesystemPath?: string;
@@ -376,19 +385,39 @@ export function writeXsdConfig(config: XsdConfig, options?: AtomicWriteOptions):
 }
 
 export function resolveX4ReferenceRoot(config = readXsdConfig(), isolatedScratch = Boolean(resolveDevScratchRoles())): string {
+  return resolveX4ReferenceRootWithSource(config, isolatedScratch).root;
+}
+
+let installCorpusMemo: { gamePath: string; at: number; result: ReturnType<typeof ensureInstallCorpus> } | undefined;
+
+export type ReferenceSource = 'configured' | 'install-catalogs';
+
+export function resolveX4ReferenceRootWithSource(config = readXsdConfig(), isolatedScratch = Boolean(resolveDevScratchRoles())): { root: string; source: ReferenceSource; note?: string } {
   const configured = typeof config.x4ReferenceRoot === 'string' ? config.x4ReferenceRoot.trim() : '';
-  return path.resolve(
+  const root = path.resolve(
     (isolatedScratch && configured)
       || process.env.X4_REFERENCE_ROOT?.trim()
       || configured
       || DEFAULT_X4_REFERENCE_ROOT,
   );
+  if (isolatedScratch || config.readReferencesFromInstall === false
+    || fs.existsSync(path.join(root, 'libraries', 'scriptproperties.xml'))) return { root, source: 'configured' };
+  const gamePath = process.env.X4_GAME_PATH || config.x4GamePath || '';
+  if (!gamePath) return { root, source: 'configured' };
+  const nowMs = Date.now();
+  if (!installCorpusMemo || installCorpusMemo.gamePath !== gamePath || nowMs - installCorpusMemo.at > 3000) {
+    installCorpusMemo = { gamePath, at: nowMs, result: ensureInstallCorpus(gamePath) };
+  }
+  const built = installCorpusMemo.result;
+  if (built.ok) return { root: built.root, source: 'install-catalogs' };
+  return { root, source: 'configured', note: built.ok === false ? built.reason : undefined };
 }
 
 export function resolveXsdConfig(config = readXsdConfig()): ResolvedXsdConfig {
   const scratch = resolveDevScratchRoles();
   const gamePath = scratch?.x4GamePath || process.env.X4_GAME_PATH || config.x4GamePath || '';
-  const x4ReferenceRoot = resolveX4ReferenceRoot(config, Boolean(scratch));
+  const referenceResolution = resolveX4ReferenceRootWithSource(config, Boolean(scratch));
+  const x4ReferenceRoot = referenceResolution.root;
   const referenceLibraries = path.join(x4ReferenceRoot, 'libraries');
   const configuredSchema = config.xsdSchemaPath && (path.isAbsolute(config.xsdSchemaPath)
     ? config.xsdSchemaPath : path.join(gamePath, config.xsdSchemaPath));
@@ -431,6 +460,8 @@ export function resolveXsdConfig(config = readXsdConfig()): ResolvedXsdConfig {
     commonXsdPath,
     aiscriptsXsdPath,
     x4ReferenceRoot,
+    referenceSource: referenceResolution.source,
+    ...(referenceResolution.note ? { referenceNote: referenceResolution.note } : {}),
     x4ReferenceExists: fs.existsSync(x4ReferenceRoot) && fs.statSync(x4ReferenceRoot).isDirectory(),
     mdExists: fs.existsSync(mdXsdPath),
     commonExists: fs.existsSync(commonXsdPath),

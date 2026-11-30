@@ -92,9 +92,9 @@ export function runActionReceiptPolicyBundleSelftest(): ActionReceiptPolicyBundl
   const positive = loadActionReceiptPolicyBundle();
   check(
     'bundled_policy_positive_counts',
-    positive.routeCount === 145 && positive.surfaceCount === 71
+    positive.routeCount === 145 && positive.surfaceCount === 74
       && positive.inventory.routes.length === 145
-      && positive.inventory.surfaces.length === 71,
+      && positive.inventory.surfaces.length === 74,
     `routes=${positive.routeCount} surfaces=${positive.surfaceCount}`,
   );
   check(
@@ -109,7 +109,7 @@ export function runActionReceiptPolicyBundleSelftest(): ActionReceiptPolicyBundl
     'native_ipc_fixture_policy_is_internal_and_receipt_exempt',
     !!nativeIpcFixture
       && nativeIpcFixture.owner === 'runNativePerformanceIpcSelftest | runNativePerformancePublicReplaySelftest'
-      && nativeIpcFixture.sourceRef === 'config/durable-writers.json#/writers/49'
+      && nativeIpcFixture.sourceRef === 'config/durable-writers.json#/writers/50'
       && nativeIpcFixture.integrationBatch === 'W3B0-internal'
       && nativeIpcFixture.semanticClass === 'fixture-cache'
       && nativeIpcFixture.policy === 'receipt-exempt'
@@ -182,7 +182,7 @@ export function runActionReceiptPolicyBundleSelftest(): ActionReceiptPolicyBundl
       && JSON.stringify(later.manifest) === positiveManifestJson
       && JSON.stringify(later.inventory) === positiveInventoryJson
       && later.routeCount === 145
-      && later.surfaceCount === 71
+      && later.surfaceCount === 74
       && later.manifestSha256 === ACTION_RECEIPT_COVERAGE_REVIEWED_MANIFEST_SHA256,
   );
 

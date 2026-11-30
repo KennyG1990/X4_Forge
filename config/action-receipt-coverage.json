@@ -3892,6 +3892,23 @@
       ]
     },
     {
+      "id": "filesystem-writer:src/lib/catReader.ts",
+      "kind": "filesystem-writer",
+      "owner": "runCatReaderSelftest",
+      "sourceRef": "config/durable-writers.json#/writers/52",
+      "integrationBatch": "W3B0-internal",
+      "semanticClass": "fixture-cache",
+      "policy": "receipt-exempt",
+      "effects": [
+        "filesystem-write"
+      ],
+      "authorityScopes": [
+        "global",
+        "profile",
+        "workspace"
+      ]
+    },
+    {
       "id": "filesystem-writer:src/lib/db.ts",
       "kind": "filesystem-writer",
       "owner": "openStudioDb | dbSelfTest",
@@ -3919,6 +3936,23 @@
       "effects": [
         "filesystem-write",
         "delete"
+      ],
+      "authorityScopes": [
+        "global",
+        "profile",
+        "workspace"
+      ]
+    },
+    {
+      "id": "filesystem-writer:src/lib/installCorpus.ts",
+      "kind": "filesystem-writer",
+      "owner": "ensureInstallCorpus | materializeCorpusFromCatalogs | runInstallCorpusSelftest",
+      "sourceRef": "config/durable-writers.json#/writers/53",
+      "integrationBatch": "W3B1",
+      "semanticClass": "durable-local-mutation",
+      "policy": "receipt-required",
+      "effects": [
+        "filesystem-write"
       ],
       "authorityScopes": [
         "global",

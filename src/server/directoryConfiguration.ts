@@ -58,6 +58,10 @@ export function planDirectoryConfigurationChange(
     success: false, code: 'INVALID_DEPLOY_SNAPSHOTS', error: 'deploySnapshots must be true or false.', field: 'deploySnapshots',
   } };
   const deploySnapshots = typeof body?.deploySnapshots === 'boolean' ? body.deploySnapshots : undefined;
+  if (body?.readReferencesFromInstall !== undefined && typeof body.readReferencesFromInstall !== 'boolean') return { ok: false, status: 400, body: {
+    success: false, code: 'INVALID_READ_REFERENCES_FROM_INSTALL', error: 'readReferencesFromInstall must be true or false.', field: 'readReferencesFromInstall',
+  } };
+  const readReferencesFromInstall = typeof body?.readReferencesFromInstall === 'boolean' ? body.readReferencesFromInstall : undefined;
 
   const previousConfig = readers.readConfig();
   const previousResolved = readers.resolveConfig(previousConfig);
@@ -79,6 +83,7 @@ export function planDirectoryConfigurationChange(
     ...(snapshotTempPath !== undefined ? { snapshotTempPath } : {}),
     ...(deployFormat !== undefined ? { deployFormat } : {}),
     ...(deploySnapshots !== undefined ? { deploySnapshots } : {}),
+    ...(readReferencesFromInstall !== undefined ? { readReferencesFromInstall } : {}),
     ...(schemaDir !== undefined ? { xsdSchemaPath: schemaDir } : {}),
     schemaFiles: ['md.xsd', 'common.xsd'],
   };

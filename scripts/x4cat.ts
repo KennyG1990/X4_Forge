@@ -6,7 +6,8 @@
  *   npm run cat -- --selftest
  * `materialize` copies only the reference-corpus subset; point X4_REFERENCE_ROOT at the target.
  */
-import { loadBaseCatalogs, materializeCorpusFromCatalogs, readCatalogEntry, runCatReaderSelftest } from '../src/lib/catReader';
+import { loadBaseCatalogs, readCatalogEntry, runCatReaderSelftest } from '../src/lib/catReader';
+import { materializeCorpusFromCatalogs } from '../src/lib/installCorpus';
 
 const [cmd, a, b] = process.argv.slice(2).filter(arg => !arg.startsWith('--'));
 const verify = process.argv.includes('--verify');

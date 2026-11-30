@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { orderedExtensionCatalogPairs, parseCatManifest } from '../../shared/x4CatalogManifest';
 
 export const CAT_MAX_ENTRY_BYTES = 256 * 1024 * 1024;
 export const CAT_MAX_INDEX_BYTES = 64 * 1024 * 1024;
@@ -29,20 +30,11 @@ export interface CatEntry {
   dat: string;
 }
 
+/** Uses the shared strict CAT parser (rejects malformed rows and unsafe paths such as `..` or drive letters). */
 export function parseCatalogIndex(text: string, catalog: string, dat: string): CatEntry[] {
-  const entries: CatEntry[] = [];
-  let offset = 0;
-  for (const raw of text.split('\n')) {
-    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    if (!line.trim()) continue;
-    // Paths may contain spaces: take the last three space-separated fields from the right.
-    const m = /^(.*) (\d+) (\d+) ([0-9a-fA-F]{32})$/.exec(line);
-    if (!m) throw new Error(`Unreadable catalog line in ${path.basename(catalog)}: ${line.slice(0, 80)}`);
-    const size = Number(m[2]);
-    entries.push({ path: m[1].replace(/\\/g, '/'), size, timestamp: Number(m[3]), md5: m[4].toLowerCase(), offset, catalog, dat });
-    offset += size;
-  }
-  return entries;
+  return parseCatManifest(text, { strict: true, sourcePath: catalog }).map(row => ({
+    path: row.name, size: row.size, timestamp: row.timestamp ?? 0, md5: (row.md5 ?? ZERO_MD5), offset: row.offset, catalog, dat,
+  }));
 }
 
 export function readCatalogIndex(catPath: string): { entries: CatEntry[]; datSize: number } {
@@ -77,7 +69,12 @@ export function readCatalogEntry(entry: CatEntry, options: { verify?: boolean } 
   return out;
 }
 
-export interface CatalogSetOptions { /** Prefix applied to virtual paths, e.g. `extensions/ego_dlc_x/`. */ prefix?: string }
+export interface CatalogSetOptions {
+  /** Prefix applied to virtual paths, e.g. `extensions/ego_dlc_x/`. */
+  prefix?: string;
+  /** True for an extension folder: `ext_NN.cat` layers ordered by the shared catalog rules. */
+  extension?: boolean;
+}
 export interface CatalogSetReport { catalogs: string[]; skipped: Array<{ catalog: string; reason: string }> }
 
 /** Base catalogs `NN.cat` of one folder, later numbers overriding earlier ones. */
@@ -87,7 +84,16 @@ export function loadBaseCatalogs(folder: string, options: CatalogSetOptions = {}
   let names: string[] = [];
   try { names = fs.readdirSync(folder); } catch { return { entries, report }; }
   const prefix = options.prefix ?? '';
-  const numbered = names.filter(n => /^\d+\.cat$/i.test(n) || /^ext_\d+\.cat$/i.test(n)).sort((a, b) => parseInt(a.replace(/\D/g, ''), 10) - parseInt(b.replace(/\D/g, ''), 10));
+  let numbered: string[];
+  if (options.extension) {
+    try { numbered = orderedExtensionCatalogPairs(names).map(pair => pair.cat); }
+    catch (error) {
+      report.skipped.push({ catalog: folder, reason: error instanceof Error ? error.message : String(error) });
+      numbered = [];
+    }
+  } else {
+    numbered = names.filter(n => /^\d+\.cat$/i.test(n)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10));
+  }
   for (const name of names) {
     if (/_sig\.cat$/i.test(name)) continue;
     if (/^subst_/i.test(name) && /\.cat$/i.test(name)) report.skipped.push({ catalog: name, reason: 'subst catalog layers are not interpreted in v1' });
@@ -112,52 +118,26 @@ const wantedForCorpus = (virtualPath: string): boolean => {
   return CORPUS_PREFIXES.some(prefix => inner.startsWith(prefix)) || /(^|\/)content\.xml$/.test(p);
 };
 
-export interface MaterializeResult { written: number; bytes: number; report: CatalogSetReport; skippedBad: string[] }
+export interface CorpusPlan { entries: CatEntry[]; report: CatalogSetReport }
 
-/** Copy only the reference-corpus subset into a Forge-owned folder. Refuses any target inside the game folder. */
-export function materializeCorpusFromCatalogs(gameDir: string, targetDir: string, options: { verify?: boolean } = {}): MaterializeResult {
+/** Read-only: the reference-corpus entries of a game folder (base catalogs, then each extension folder), overrides applied. */
+export function planCorpusFromCatalogs(gameDir: string): CorpusPlan {
   const game = fs.realpathSync(gameDir);
-  const inside = (candidate: string) => {
-    const rel = path.relative(game, candidate);
-    return !rel.startsWith('..') && !path.isAbsolute(rel);
-  };
-  const refusal = 'Refused: the target folder is inside the game install. Choose a Forge-owned folder; the game install is never written.';
-  // Check lexically BEFORE creating anything, then again after resolving links.
-  if (inside(path.resolve(targetDir))) throw new Error(refusal);
-  fs.mkdirSync(targetDir, { recursive: true });
-  const target = fs.realpathSync(targetDir);
-  if (inside(target)) throw new Error(refusal);
   const merged = new Map<string, CatEntry>();
   const report: CatalogSetReport = { catalogs: [], skipped: [] };
   const sources: Array<{ folder: string; prefix: string }> = [{ folder: game, prefix: '' }];
-  const extensionsDir = path.join(game, 'extensions');
   try {
-    for (const entry of fs.readdirSync(extensionsDir, { withFileTypes: true })) {
-      if (entry.isDirectory()) sources.push({ folder: path.join(extensionsDir, entry.name), prefix: `extensions/${entry.name}/` });
+    for (const entry of fs.readdirSync(path.join(game, 'extensions'), { withFileTypes: true })) {
+      if (entry.isDirectory()) sources.push({ folder: path.join(game, 'extensions', entry.name), prefix: `extensions/${entry.name}/` });
     }
   } catch { /* no extensions folder */ }
   for (const source of sources) {
-    const loaded = loadBaseCatalogs(source.folder, { prefix: source.prefix });
+    const loaded = loadBaseCatalogs(source.folder, { prefix: source.prefix, extension: source.prefix !== '' });
     for (const [key, value] of loaded.entries) merged.set(key, value);
     report.catalogs.push(...loaded.report.catalogs.map(c => `${source.prefix}${c}`));
     report.skipped.push(...loaded.report.skipped.map(s => ({ ...s, catalog: `${source.prefix}${s.catalog}` })));
   }
-  let written = 0;
-  let bytes = 0;
-  const skippedBad: string[] = [];
-  for (const entry of merged.values()) {
-    if (!wantedForCorpus(entry.path)) continue;
-    const out = path.join(target, ...entry.path.split('/'));
-    if (path.relative(target, out).startsWith('..')) { skippedBad.push(entry.path); continue; }
-    try {
-      const data = readCatalogEntry(entry, options);
-      fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.writeFileSync(out, data);
-      written++;
-      bytes += data.length;
-    } catch { skippedBad.push(entry.path); }
-  }
-  return { written, bytes, report, skippedBad };
+  return { entries: [...merged.values()].filter(entry => wantedForCorpus(entry.path)), report };
 }
 
 export function runCatReaderSelftest(): { pass: boolean; checks: Array<{ name: string; pass: boolean; detail?: unknown }> } {
@@ -203,22 +183,14 @@ export function runCatReaderSelftest(): { pass: boolean; checks: Array<{ name: s
     fs.writeFileSync(datPath, original);
 
     ok('an oversize entry is refused', (() => { try { readCatalogEntry({ ...entries.get('assets/big.bin')!, size: CAT_MAX_ENTRY_BYTES + 1 }); return false; } catch { return true; } })());
+    ok('an unsafe entry path is refused by the shared strict parser', (() => { try { parseCatalogIndex(`../evil.xml 1 1 ${'a'.repeat(32)}
+`, 'x.cat', 'x.dat'); return false; } catch { return true; } })());
     ok('an unreadable index line is refused', (() => { try { parseCatalogIndex('not a valid line\n', 'x.cat', 'x.dat'); return false; } catch { return true; } })());
 
-    const out = path.join(root, 'corpus');
-    const result = materializeCorpusFromCatalogs(game, out, { verify: true });
-    ok('materialize copies only the corpus subset, with overrides and extension prefix',
-      fs.readFileSync(path.join(out, 'libraries', 'wares.xml'), 'utf8') === '<wares>v2</wares>'
-      && fs.existsSync(path.join(out, 'md', 'my script.xml')) && !fs.existsSync(path.join(out, 'assets'))
-      && fs.existsSync(path.join(out, 'extensions', 'ext_a', 'md', 'ext.xml')) && fs.existsSync(path.join(out, 'extensions', 'ext_a', 'content.xml')),
-      result);
-    ok('materialize refuses a target inside the game install and writes nothing there', (() => {
-      const inside = path.join(game, 'cache');
-      try { materializeCorpusFromCatalogs(game, inside); return false; }
-      catch (e) { return /inside the game install/.test(String(e)) && !fs.existsSync(inside); }
-    })());
-    ok('the game folder is unchanged',
-      fs.readFileSync(datPath).equals(original));
+    const plan = planCorpusFromCatalogs(game);
+    ok('the corpus plan keeps only corpus paths, with overrides and the extension prefix',
+      plan.entries.some(e => e.path === 'libraries/wares.xml') && plan.entries.some(e => e.path === 'extensions/ext_a/md/ext.xml')
+      && plan.entries.some(e => e.path === 'extensions/ext_a/content.xml') && !plan.entries.some(e => e.path.startsWith('assets/')), plan.entries.map(e => e.path));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

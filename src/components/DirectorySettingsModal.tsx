@@ -189,6 +189,8 @@ export default function DirectorySettingsModal({
   const [workspaceInput, setWorkspaceInput] = useState('');
   const [filesystemInput, setFilesystemInput] = useState('');
   const [snapshotTempInput, setSnapshotTempInput] = useState('');
+  // #154: fall back to the game's own catalogs when no unpacked corpus exists (on unless the user turns it off).
+  const [readFromInstall, setReadFromInstall] = useState(true);
   const [savedSnapshotTemp, setSavedSnapshotTemp] = useState('');
   const [resolved, setResolved] = useState<any>(null);
   const [directorySettingsLocked, setDirectorySettingsLocked] = useState(false);
@@ -251,6 +253,7 @@ export default function DirectorySettingsModal({
         setWorkspaceInput(paths?.modWorkspacePath || res.resolved?.modWorkspacePath || '');
         setFilesystemInput(paths?.filesystemPath || res.resolved?.filesystemPath || '');
         const loadedSnapshotTemp = settingsLocked ? '' : (res.config?.snapshotTempPath || '');
+        setReadFromInstall(res.config?.readReferencesFromInstall !== false);
         setSnapshotTempInput(loadedSnapshotTemp);
         setSavedSnapshotTemp(loadedSnapshotTemp);
         setResolved(res.resolved || null);
@@ -321,6 +324,7 @@ export default function DirectorySettingsModal({
         body: JSON.stringify({
           schemaDir,
           x4ReferenceRoot: referenceRoot.trim(),
+          readReferencesFromInstall: readFromInstall,
           ...(trimmedSnapshotTemp !== '' || savedSnapshotTemp !== '' ? { snapshotTempPath: trimmedSnapshotTemp } : {}),
           ...(isolatedScratch ? {} : {
             x4GamePath: gamePath.trim(),
@@ -703,6 +707,22 @@ export default function DirectorySettingsModal({
               placeholder="e.g. D:\X4 unpacked 9.00"
               className="w-full px-2 py-1.5 rounded bg-[#0F1115] border border-white/10 text-[11px] font-mono text-slate-300 focus:outline-none focus:border-sky-500"
             />
+            <label className="flex items-start gap-2 text-[11px] text-slate-300 font-sans" data-testid="read-references-from-install">
+              <input
+                type="checkbox"
+                checked={readFromInstall}
+                disabled={directorySettingsLocked}
+                onChange={e => setReadFromInstall(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-semibold text-slate-200">Read references from my game install when I have no unpacked copy.</span>{' '}
+                Forge reads the game's own catalogs (never writes to the install) into a private cache, so validation and completion work without unpacking.
+                An unpacked corpus set above always wins.
+                {resolved?.referenceSource === 'install-catalogs' && <span className="block text-emerald-300">Active now: references come from your game install.</span>}
+                {resolved?.referenceNote && resolved?.referenceSource !== 'install-catalogs' && readFromInstall && <span className="block text-amber-300">Not available: {resolved.referenceNote}</span>}
+              </span>
+            </label>
 
             <div className="rounded border border-sky-500/25 bg-sky-500/[0.05] p-2.5 text-[11px] leading-relaxed text-slate-300">
               <div className="flex items-center justify-between gap-3">

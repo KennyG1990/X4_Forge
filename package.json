@@ -57,6 +57,7 @@
     "test:evidence-pack": "tsx scripts/x4evidence-pack.ts --selftest",
     "cat": "tsx scripts/x4cat.ts",
     "test:cat-reader": "tsx scripts/x4cat.ts --selftest",
+    "test:install-corpus": "tsx scripts/install-corpus.selftest.ts",
     "test:validate-named-files": "tsx scripts/validate-named-files.selftest.ts",
     "test:project-validation-overlay": "tsx scripts/project-validation-overlay.selftest.ts",
     "test:disk-authority": "tsx src/lib/workspaceSourceSync.selftest.ts",

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sourceFingerprint": "f2757d6777f2f6451efbd378ef45eaa6112f8a50992c2379f197f99bb97cf20c",
+  "sourceFingerprint": "f96462f368c32d2846028034f1bd50f8bfe6c79bfc1873618e655add5244723d",
   "policy": "Every raw production filesystem mutation source is count-pinned here. Authoritative files use atomic sibling promotion; stronger tree, archive, append-log, SQLite, retention, ephemeral, and fixture contracts remain explicit exceptions.",
   "writers": [
     {
@@ -944,21 +944,40 @@
     {
       "file": "src/lib/catReader.ts",
       "calls": {
-        "writeFileSync": 7,
-        "mkdirSync": 3,
+        "writeFileSync": 6,
+        "mkdirSync": 1,
         "rmSync": 1,
         "mkdtempSync": 1
       },
       "categories": [
-        "isolated-artifact-stage",
         "fixture-only"
       ],
       "owners": [
-        "materializeCorpusFromCatalogs",
         "runCatReaderSelftest"
       ],
-      "rationale": "materializeCorpusFromCatalogs copies catalog entries into a Forge-owned target folder (corpus cache) and refuses any target inside the game install before creating anything; the game install is only read. The remaining raw calls build synthetic .cat/.dat fixtures in a unique temporary root.",
-      "failureContract": "A refused or failed materialize leaves the game install untouched; the selftest removes its unique temporary root in a finally block."
+      "rationale": "Production catalog reading is read-only. The remaining raw calls build synthetic .cat/.dat fixtures in a unique temporary root.",
+      "failureContract": "The game install is never opened for writing; the selftest removes its unique temporary root in a finally block."
+    },
+    {
+      "file": "src/lib/installCorpus.ts",
+      "calls": {
+        "writeFileSync": 4,
+        "renameSync": 1,
+        "mkdirSync": 5,
+        "rmSync": 6,
+        "mkdtempSync": 1
+      },
+      "categories": [
+        "ephemeral-atomic",
+        "retention-cleanup"
+      ],
+      "owners": [
+        "ensureInstallCorpus",
+        "materializeCorpusFromCatalogs",
+        "runInstallCorpusSelftest"
+      ],
+      "rationale": "The install-catalog reference cache is rebuildable derived data: it is built in a staging folder inside the Forge data directory, promoted by rename, and only stale 24-hex cache folders and its own staging folders are pruned. materializeCorpusFromCatalogs refuses a target inside the game install before creating anything; the install is only read. Remaining raw calls build synthetic catalog fixtures in a unique temporary root.",
+      "failureContract": "A failed build removes its staging folder and leaves the previous cache and the game install untouched; the selftest removes its unique temporary root in a finally block."
     }
   ],
   "hostStores": [
