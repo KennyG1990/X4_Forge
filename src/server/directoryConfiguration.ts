@@ -53,6 +53,11 @@ export function planDirectoryConfigurationChange(
     } };
     deployFormat = normalized;
   }
+  // #97: opt-in staging workspace snapshot on deploy; strictly boolean.
+  if (body?.deploySnapshots !== undefined && typeof body.deploySnapshots !== 'boolean') return { ok: false, status: 400, body: {
+    success: false, code: 'INVALID_DEPLOY_SNAPSHOTS', error: 'deploySnapshots must be true or false.', field: 'deploySnapshots',
+  } };
+  const deploySnapshots = typeof body?.deploySnapshots === 'boolean' ? body.deploySnapshots : undefined;
 
   const previousConfig = readers.readConfig();
   const previousResolved = readers.resolveConfig(previousConfig);
@@ -73,6 +78,7 @@ export function planDirectoryConfigurationChange(
     ...(referenceRoot !== undefined ? { x4ReferenceRoot: referenceRoot } : {}),
     ...(snapshotTempPath !== undefined ? { snapshotTempPath } : {}),
     ...(deployFormat !== undefined ? { deployFormat } : {}),
+    ...(deploySnapshots !== undefined ? { deploySnapshots } : {}),
     ...(schemaDir !== undefined ? { xsdSchemaPath: schemaDir } : {}),
     schemaFiles: ['md.xsd', 'common.xsd'],
   };

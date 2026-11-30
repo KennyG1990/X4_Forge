@@ -1148,6 +1148,11 @@ async function main() {
 
   // B83: the externally visible artifact oracle must prove locked-root fallback,
   // rollback, lock-code scoping, and transaction-sibling cleanup—not merely return pass:true.
+  // #97: the extension doctor's Lua cache serves identical findings and misses on a changed Lua byte.
+  const doctorSelftest = await req('GET', '/api/agent/extension-doctor-selftest', SESSION_TOKEN);
+  ok('extension_doctor_selftest_passes_with_lua_cache', doctorSelftest.status === 200 && doctorSelftest.json?.pass === true
+    && doctorSelftest.json?.checks?.luaCacheStable === true && doctorSelftest.json?.checks?.luaCacheMissesOnChange === true,
+    JSON.stringify(doctorSelftest.json?.checks || doctorSelftest.json));
   const artifactSelftest = await req('GET', '/api/agent/artifact-pipeline-selftest', null);
   const artifactChecks = new Map((artifactSelftest.json?.checks || []).map(check => [check.name, check.pass]));
   const requiredArtifactChecks = [
@@ -4148,6 +4153,27 @@ async function main() {
   ok('deploy_verify_rejects_unknown_format', badDeploy.status === 400 && badDeploy.json?.code === 'UNKNOWN_DEPLOY_FORMAT', `status=${badDeploy.status} code=${badDeploy.json?.code}`);
   ok('rejected_format_deploy_wrote_nothing', !fs.existsSync(path.join(liveExtensions, 'fixture')));
 
+  // #97: the staging workspace snapshot is opt-in. Default off; strictly boolean; per-request override validated before writes.
+  ok('deploy_snapshots_default_off', afterBadFormat.json?.deploySnapshots?.enabled === false
+    && afterBadFormat.json?.deploySnapshots?.source === 'default' && afterBadFormat.json?.deploySnapshots?.retention === 5,
+    JSON.stringify(afterBadFormat.json?.deploySnapshots));
+  const badSnapshots = await req('POST', '/api/schema/config', SESSION_TOKEN, { deploySnapshots: 'yes' });
+  ok('deploy_snapshots_non_boolean_rejected', badSnapshots.status === 400 && badSnapshots.json?.code === 'INVALID_DEPLOY_SNAPSHOTS',
+    `status=${badSnapshots.status} code=${badSnapshots.json?.code}`);
+  const badSnapshotDeploy = await req('POST', '/api/agent/deploy-verify', SESSION_TOKEN, {
+    workspace: { id: 'fixture', name: 'fixture', nodes: [], links: [], uiWidgets: [] }, writeSnapshot: 'yes',
+  });
+  ok('deploy_verify_rejects_non_boolean_write_snapshot', badSnapshotDeploy.status === 400 && badSnapshotDeploy.json?.code === 'INVALID_WRITE_SNAPSHOT'
+    && !fs.existsSync(path.join(liveExtensions, 'fixture')), `status=${badSnapshotDeploy.status} code=${badSnapshotDeploy.json?.code}`);
+  const snapshotsOn = await req('POST', '/api/schema/config', SESSION_TOKEN, { deploySnapshots: true });
+  const afterSnapshotsOn = await req('GET', '/api/schema/config', SESSION_TOKEN);
+  ok('deploy_snapshots_opt_in_persisted', snapshotsOn.status === 200 && afterSnapshotsOn.json?.deploySnapshots?.enabled === true
+    && afterSnapshotsOn.json?.deploySnapshots?.source === 'config', JSON.stringify(afterSnapshotsOn.json?.deploySnapshots));
+  const snapshotsOff = await req('POST', '/api/schema/config', SESSION_TOKEN, { deploySnapshots: false });
+  const afterSnapshotsOff = await req('GET', '/api/schema/config', SESSION_TOKEN);
+  ok('deploy_snapshots_opt_out_persisted', snapshotsOff.status === 200 && afterSnapshotsOff.json?.deploySnapshots?.enabled === false
+    && afterSnapshotsOff.json?.deploySnapshots?.source === 'config', JSON.stringify(afterSnapshotsOff.json?.deploySnapshots));
+
   const noTargetVerify = await req('POST', '/api/agent/deploy-verify', SESSION_TOKEN, {});
   ok('deploy_verify_requires_an_explicit_target', noTargetVerify.status === 400 && noTargetVerify.json?.code === 'DEPLOY_TARGET_REQUIRED', `status=${noTargetVerify.status} code=${noTargetVerify.json?.code}`);
   ok('existing_failure_fields_are_preserved', noTargetVerify.json?.error?.includes('explicit path or workspace') && noTargetVerify.json?.failedStages?.includes('import'), JSON.stringify(noTargetVerify.json));
@@ -4405,6 +4431,11 @@ async function main() {
     && deployValidationIdentityMatches(dry.json, autoDeploy.json));
   ok('auto_reimport_deploy_writes_and_returns_staging_path', autoDeploy.json?.stagingPath === dryStagingTarget && fs.existsSync(dryStagingTarget),
     `expected=${dryStagingTarget} actual=${autoDeploy.json?.stagingPath}`);
+  const stagedSnapshots = (() => {
+    try { return fs.readdirSync(path.join(dryStagingTarget, '.snapshots')).filter(name => name.startsWith('snapshot_')); } catch { return []; }
+  })();
+  ok('default_deploy_writes_no_staging_snapshot', autoDeploy.json?.stagingSnapshot?.written === false && stagedSnapshots.length === 0,
+    `${JSON.stringify(autoDeploy.json?.stagingSnapshot)} files=${stagedSnapshots.length}`);
   ok('verified_deploy_returns_ready_recovery', autoDeploy.json?.recovery?.kind === 'deploy' && /^[a-f0-9]{64}$/.test(String(autoDeploy.json?.recovery?.expectedCurrentHash || '')), JSON.stringify(autoDeploy.json?.recovery || {}));
   ok('only_clean_successful_deploy_promotes_last_green_baseline', autoDeploy.json?.baselinePromotion?.recorded === autoDeploy.json?.validation?.clean && (autoDeploy.json?.checklist || []).some(c => c.id === 'baseline' && c.status === (autoDeploy.json?.validation?.clean ? 'pass' : 'warn')), JSON.stringify(autoDeploy.json?.baselinePromotion));
   ok('auto_reimport_is_reported_not_silent',

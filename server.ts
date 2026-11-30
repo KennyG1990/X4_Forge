@@ -85,7 +85,8 @@ import { generateHttpGlueLua, generateContractMdScript, validateContract, runCon
 import { runFileBridgeTransportSelftest } from "./src/lib/fileBridgeTransport";
 import { LUA_SNIPPETS, runLuaSnippetSelftest } from "./src/lib/luaSnippets";
 import { runLuaLogicBlocksSelftest } from "./src/lib/luaLogicBlocks";
-import { analyzeLuaFiles, runLuaStaticAnalysisSelftest, type LuaFileInput, type LuaManifestScopeInput } from "./src/lib/luaStaticAnalysis";
+import { analyzeLuaFiles, runLuaStaticAnalysisSelftest, type LuaFileInput, type LuaManifestScopeInput, type LuaStaticAnalysisResult } from "./src/lib/luaStaticAnalysis";
+import { createBoundedAnalysisCache } from "./src/lib/x4UiAnalysisCache";
 import { runLuaRuntimeLogSelftest } from "./src/lib/luaRuntimeLog";
 import { runCueLineageSelftest } from "./src/lib/cueLineage";
 import { runSemanticsSelftest, listSemantics, semanticsForNode, getElementSemantics } from "./src/lib/mdSemantics";
@@ -2600,6 +2601,27 @@ function resolveDeployFormat(requested: unknown): DeployFormatResolution {
   const storedFormat = normalizeDeployFormat(stored);
   if (storedFormat) return { ok: true, format: storedFormat, source: 'config' };
   return { ok: true, format: DEFAULT_DEPLOY_FORMAT, source: 'default' };
+}
+
+type DeploySnapshotsResolution =
+  | { ok: true; enabled: boolean; source: 'request' | 'config' | 'default' }
+  | { ok: false; error: string };
+
+/**
+ * #97: whether a deploy writes the full workspace snapshot into its staging copy
+ * (`<Mod Workspace>/.forge-builds/loose/<mod>/.snapshots`, about 130 MB for a large mod).
+ * Opt-in: the request's `writeSnapshot` wins, then the saved `deploySnapshots` setting, then off.
+ * Off writes nothing and deletes nothing; on keeps the newest DEPLOY_SNAPSHOT_RETENTION files.
+ */
+function resolveDeploySnapshots(requested: unknown): DeploySnapshotsResolution {
+  if (requested !== undefined && requested !== null) {
+    if (typeof requested !== 'boolean') return { ok: false, error: 'writeSnapshot must be true or false.' };
+    return { ok: true, enabled: requested, source: 'request' };
+  }
+  let stored: unknown;
+  try { stored = (readXsdConfig() as any)?.deploySnapshots; } catch { stored = undefined; }
+  if (typeof stored === 'boolean') return { ok: true, enabled: stored, source: 'config' };
+  return { ok: true, enabled: false, source: 'default' };
 }
 
 /**
@@ -5491,6 +5513,7 @@ app.get("/api/agent/schema", (req, res) => {
           inspectDeployOperationId: "optional on dryRun:true for a deploy agent; compares current target with its earlier operation in this workspace",
           autoReimport: "optional boolean; when the stamped source is stale, re-import it from disk before continuing",
           deployFormat: "optional loose | catalog; request value wins, then persisted config, then loose default",
+          writeSnapshot: "optional boolean; write the full workspace snapshot into the staging copy (<Mod Workspace>/.forge-builds/loose/<mod>/.snapshots, newest 5 kept). Request value wins, then the saved deploySnapshots setting, then off. Off writes and deletes nothing.",
           expectedModId: "required on apply: modId from the current dry-run preview",
           expectedSourceHash: "required on apply: sourceHash from preview (semantic validation inputs)",
           expectedArtifactHash: "required on apply: artifactHash from preview (all output and included disk bytes)",
@@ -5830,6 +5853,10 @@ app.get("/api/schema/config", (req, res) => {
       workspaceRoot: workspaceRootBinding(resolved.modWorkspacePath),
       ...(projectCheckOwnerProfileEnabled() ? { directorySettingsLocked: true } : {}),
       deployFormat: { format: effectiveFormat.format, source: effectiveFormat.source, options: [...DEPLOY_FORMATS] },
+      deploySnapshots: (() => {
+        const choice = resolveDeploySnapshots(undefined);
+        return { enabled: choice.ok && choice.enabled, source: choice.ok ? choice.source : 'default', retention: DEPLOY_SNAPSHOT_RETENTION };
+      })(),
       snapshotTemp: {
         effectivePath: resolved.snapshotTempPath,
         configuredPath: resolved.configuredSnapshotTempPath || '',
@@ -12595,6 +12622,17 @@ function* readInstalledExtensionManifests(extRoot: string) {
  * diff selectors on a shared base path). Returns the standard diagnostic shape.
  * Extracted as a function so both the live endpoint and the selftest can call it.
  */
+/**
+ * #97: the extension doctor's Lua layer parses every enabled extension's Lua (about 10 MB and
+ * 8 to 13 s for a large UI mod) after every deploy write. The analysis is a pure function of the
+ * Lua texts, their paths and each extension's ui.xml, so an unchanged set is served from a small
+ * bounded cache (cloned on hit). Any byte change in any of those inputs misses.
+ */
+type ExtensionDoctorLuaFacts = Pick<LuaStaticAnalysisResult, 'filesScanned' | 'findings' | 'runtimeScope'>;
+// Only the fields the doctor reads are retained: the per-file UI lint models alone are ~32 MB of JSON.
+const extensionDoctorLuaCache = createBoundedAnalysisCache<ExtensionDoctorLuaFacts>({ maxEntries: 2, maxBytes: 32 * 1024 * 1024 });
+const sha256Text = (text: string) => crypto.createHash('sha256').update(text, 'utf8').digest('hex');
+
 function runExtensionDoctor(extRoot: string, opts?: { resolveBaseContent?: (rel: string) => string | null }) {
     interface ExtInfo {
       folder: string; id: string; idLower: string; name?: string; version?: string;
@@ -12728,12 +12766,18 @@ function runExtensionDoctor(extRoot: string, opts?: { resolveBaseContent?: (rel:
     // engine/runtime hazards such as 9.0 restricted UI online-user-item calls.
     const luaFiles: LuaFileInput[] = [];
     const manifestOnly: LuaManifestScopeInput[] = [];
+    const luaCacheKeyParts: unknown[] = [];
+    let luaSourceBytes = 0;
     for (const e of enabledExts) {
       if (/^ego_/i.test(e.id)) continue;
       const files = extensionFiles.get(e.folder) || [];
       const extensionLuaFiles = files.filter(file => file.rel.toLowerCase().endsWith('.lua'));
       const uiManifests = files.filter(file => file.rel.replace(/\\/g, '/').toLowerCase() === 'ui.xml');
       const uiManifest = uiManifests[0];
+      luaCacheKeyParts.push([e.folder, e.id, e.name ?? null, uiManifests.length,
+        uiManifest ? [uiManifest.rel, uiManifest.source, uiManifest.sourcePath, sha256Text(uiManifest.text || '')] : null,
+        extensionLuaFiles.map(file => [file.rel, file.source, file.sourcePath, sha256Text(file.text)])]);
+      for (const file of extensionLuaFiles) luaSourceBytes += Buffer.byteLength(file.text, 'utf8');
       const runtimeInventory = buildX4MenuLuaRuntimeInventory({
         uiXml: uiManifests.length > 1 ? '' : uiManifest?.text,
         luaFiles: extensionLuaFiles,
@@ -12753,7 +12797,11 @@ function runExtensionDoctor(extRoot: string, opts?: { resolveBaseContent?: (rel:
         });
       }
     }
-    const luaAnalysis = analyzeLuaFiles(luaFiles, manifestOnly);
+    const luaAnalysis = extensionDoctorLuaCache.get(sha256Text(JSON.stringify(luaCacheKeyParts)),
+      () => {
+        const { filesScanned, findings: luaFindings, runtimeScope } = analyzeLuaFiles(luaFiles, manifestOnly);
+        return { filesScanned, findings: luaFindings, runtimeScope };
+      }, luaSourceBytes);
     const luaOwners = [...luaFiles, ...manifestOnly];
     let undefinedGlobalInfos = 0;
     for (const lf of luaAnalysis.findings) {
@@ -18886,9 +18934,19 @@ app.get("/api/agent/extension-doctor-selftest", (_req, res) => {
         f.filePath === "extensions/mod_packed/ui/hotkey/interface.lua"
         && f.severity === "error"
         && f.packed === true
-        && f.archive === "ext_01.cat")
+        && f.archive === "ext_01.cat"),
+      // #97: an unchanged Lua set is served from the bounded cache with identical findings...
+      luaCacheStable: JSON.stringify(runExtensionDoctor(tmp, { resolveBaseContent: rel => stubBases[rel.replace(/\\/g, '/')] ?? null }).findings)
+        === JSON.stringify(result.findings),
+      // ...and one changed Lua byte (a new file here) is analysed afresh.
+      luaCacheMissesOnChange: (() => {
+        write("mod_a/ui/a.lua", `local amount = OnlineGetUserItemAmount("x4-example")\nreturn amount\n`);
+        return runExtensionDoctor(tmp, { resolveBaseContent: rel => stubBases[rel.replace(/\\/g, '/')] ?? null }).findings
+          .some((f: any) => f.code === "lua.restricted_online_call" && f.filePath === "extensions/mod_a/ui/a.lua");
+      })(),
     };
     const pass = checks.missingRequiredDep && checks.duplicateId && checks.selectorCollision
+      && checks.luaCacheStable && checks.luaCacheMissesOnChange
       && checks.tFilesNotFlagged && checks.uiManifestNotFlagged
       && checks.folderIdMismatch && checks.depAwareLoadOrder
       && checks.selectorWinner && checks.overrideWinner
@@ -21036,10 +21094,17 @@ function compileWorkspaceToFolder(
   ws: any,
   rootPath: string,
   mode: 'candy' | 'store',
-  writeSnapshots: boolean = false,
+  /** True only for the workspace-side staging target: it owns `.snapshots` / `.studio-mod-id`. */
+  stagingTarget: boolean = false,
   artifactMode: 'loose' | 'catalog' = 'loose',
   transactionHooks: DeploymentTransactionHooks = {},
   frozenSnapshot?: DeploymentSnapshot,
+  /**
+   * #97: the staging workspace snapshot (a full workspace JSON, about 130 MB for a large mod) is
+   * opt-in for deploys. Omitted keeps the historical staging behaviour for direct callers.
+   * When false, the staging target still preserves existing snapshots: nothing is deleted.
+   */
+  options: { writeSnapshot?: boolean } = {},
 ): string {
   ws = activeBuildWorkspace(ws);
   const targetPath = mode === 'store' ? path.join(rootPath, effectiveModId(ws)) : rootPath;
@@ -21068,7 +21133,7 @@ function compileWorkspaceToFolder(
     if (artifactMode === 'catalog') {
       const packaged = materializeCatalogArtifact(plan, artifactRoot!);
       if (!packaged.ok) throw new Error(`Packed artifact failed: ${packaged.errors.join('; ')}`);
-      const preservationOverrides = replaceValidatedDeployment(artifactRoot, targetPath, packaged.files, plan, transactionHooks, writeSnapshots);
+      const preservationOverrides = replaceValidatedDeployment(artifactRoot, targetPath, packaged.files, plan, transactionHooks, stagingTarget);
       transactionHooks.onManagedFiles?.(packaged.files);
       lastArtifactReport = {
         mode: artifactMode,
@@ -21101,7 +21166,7 @@ function compileWorkspaceToFolder(
       // verification, or locked-root (B83) protection that catalog deploys already had.
       // Frozen bytes already live in an owned tree. Verify the copy inside the
       // transaction before preservation or activation instead of copying twice.
-      const preservationOverrides = replaceValidatedDeployment(artifactRoot, targetPath, plan.entries, plan, transactionHooks, writeSnapshots);
+      const preservationOverrides = replaceValidatedDeployment(artifactRoot, targetPath, plan.entries, plan, transactionHooks, stagingTarget);
       transactionHooks.onManagedFiles?.(plan.entries);
       lastArtifactReport = {
         mode: artifactMode,
@@ -21122,8 +21187,8 @@ function compileWorkspaceToFolder(
       };
     }
 
-  // Snapshots & modID identification
-  if (writeSnapshots) {
+  // Snapshots & modID identification (staging target only; opt-in for deploys, #97)
+  if (stagingTarget && (options.writeSnapshot ?? true)) {
     // 1. Find or create the unique mod ID in the ambiguous file
     const modIdFile = path.join(targetPath, '.studio-mod-id');
     let modUniqueId = '';
@@ -22521,6 +22586,20 @@ function runCompileArtifactSelftest() {
       compileWorkspaceToFolder(imported.workspace, stagingRoot, 'store', true, 'loose');
       record('staging deploy preserves its own snapshot history',
         fs.existsSync(path.join(stagedPath, '.snapshots', 'snapshot_keepme.json')));
+      // #97: a deploy that does not opt in writes no snapshot and deletes none.
+      const snapDir = path.join(stagedPath, '.snapshots');
+      const listSnapshots = () => fs.readdirSync(snapDir).filter(name => name.startsWith('snapshot_') && name.endsWith('.json')).sort();
+      const beforeOptOut = listSnapshots();
+      compileWorkspaceToFolder(imported.workspace, stagingRoot, 'store', true, 'loose', {}, undefined, { writeSnapshot: false });
+      record('staging deploy without opt-in writes and deletes no snapshot',
+        JSON.stringify(listSnapshots()) === JSON.stringify(beforeOptOut), `${beforeOptOut.length} -> ${listSnapshots().length}`);
+      for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(snapDir, `snapshot_0000-old-${i}.json`), '{}');
+      compileWorkspaceToFolder(imported.workspace, stagingRoot, 'store', true, 'loose', {}, undefined, { writeSnapshot: true });
+      const retained = listSnapshots();
+      record('opted-in staging deploy keeps the newest five snapshots',
+        retained.length === DEPLOY_SNAPSHOT_RETENTION && retained.includes('snapshot_keepme.json')
+          && retained.filter(name => name.startsWith('snapshot_0000-old-')).join(',') === 'snapshot_0000-old-5.json',
+        retained.join(','));
     } catch (error) {
       record('staging deploy preserves its own snapshot history', false, error instanceof Error ? error.message : String(error));
     } finally {
@@ -23350,7 +23429,7 @@ function openDeploymentProjectCheckStaging(input: {
 
 async function deployVerifyHandler(req: express.Request, res: express.Response, lease?: ProjectCheckSourceLease) {
   type TimingStage = 'setup' | 'import' | 'compile' | 'snapshot' | 'validate' | 'sourceRecheck'
-    | 'prepare' | 'write' | 'verify' | 'doctor' | 'finalize' | 'gameReload' | 'recovery';
+    | 'prepare' | 'staging' | 'write' | 'verify' | 'doctor' | 'finalize' | 'gameReload' | 'recovery';
   const startedAt = performance.now();
   const stagesMs: Partial<Record<TimingStage, number>> = {};
   const validationStagesMs: Partial<Record<'readiness' | 'project' | 'effect', number>> = {};
@@ -23477,7 +23556,7 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
     const allowed = new Set(['path', 'root', 'workspace', 'dryRun', 'detail', 'deployFormat', 'autoReimport', 'allowStaleOverwrite',
       'expectedModId', 'expectedSourceHash', 'expectedArtifactHash', 'expectedBindingHash', 'expectedTargetFingerprint',
       'projectCheckSuiteReceiptId', 'expectedProjectCheckSuiteReceiptHash', 'acceptances', 'inspectDeployOperationId',
-      'reloadGame', 'reloadMarker', 'reloadTimeoutMs']);
+      'reloadGame', 'reloadMarker', 'reloadTimeoutMs', 'writeSnapshot']);
     if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !allowed.has(k))
       || (body.detail !== undefined && body.detail !== 'compact' && body.detail !== 'full')
       || (body.workspace !== undefined && (!body.workspace || typeof body.workspace !== 'object' || Array.isArray(body.workspace)))
@@ -23563,6 +23642,11 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
       return res.status(400).json(failWith('config', { error: formatChoice.error, code: 'UNKNOWN_DEPLOY_FORMAT' }));
     }
     const deployFormat = formatChoice.format;
+    const snapshotChoice = resolveDeploySnapshots(req.body?.writeSnapshot);
+    if (snapshotChoice.ok === false) {
+      check('config', 'Paths configured', 'fail', snapshotChoice.error);
+      return res.status(400).json(failWith('config', { error: snapshotChoice.error, code: 'INVALID_WRITE_SNAPSHOT' }));
+    }
     if (!x4GamePath) {
       check('config', 'Paths configured', 'fail', 'X4 Game Installation path not configured.');
       return res.status(400).json(failWith('config', { error: 'X4 Game Installation path not configured.' }));
@@ -24517,9 +24601,9 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
     writeAttempted = true;
     if (modWorkspacePath) {
       const stagingRoot = path.join(modWorkspacePath, '.forge-builds', 'loose');
-      stagingPath = compileWorkspaceToFolder(ws, stagingRoot, 'store', true, 'loose', {
+      stagingPath = inStage('staging', () => compileWorkspaceToFolder(ws, stagingRoot, 'store', true, 'loose', {
         beforeActivate: () => { assertWriteAuthority(true); },
-      }, snapshot);
+      }, snapshot, { writeSnapshot: snapshotChoice.enabled }));
     }
     let stagedRecovery: DeploymentRecoveryRecord | undefined;
     let managedFiles: readonly DeployManagedFile[] | undefined;
@@ -24920,6 +25004,9 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
       // B84: what format was written, why it was chosen, and what it means — in the payload
       // so every surface (wizard, IDE, agent) can say the same plain thing.
       deployFormat: { ...formatReport, source: formatChoice.source },
+      // #97: the staging workspace snapshot is opt-in; say whether this deploy wrote one.
+      ...(stagingPath ? { stagingSnapshot: { written: snapshotChoice.enabled, source: snapshotChoice.source,
+        retention: DEPLOY_SNAPSHOT_RETENTION } } : {}),
       artifact: lastArtifactReport,
       preflightWarnings: pfWarnings,
       diskValidationSkipped,

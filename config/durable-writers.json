@@ -1,12 +1,12 @@
 {
   "version": 1,
-  "sourceFingerprint": "e617c1cdb32bb7648d126e37b052bc4e65391ec8208a46214fef32cb477cd73f",
+  "sourceFingerprint": "08948a59da2eeb5d2b56b27d59f12147ece8f72de469c9f2f82fdb4a37ff6418",
   "policy": "Every raw production filesystem mutation source is count-pinned here. Authoritative files use atomic sibling promotion; stronger tree, archive, append-log, SQLite, retention, ephemeral, and fixture contracts remain explicit exceptions.",
   "writers": [
     {
       "file": "server.ts",
       "calls": {
-        "writeFileSync": 55,
+        "writeFileSync": 56,
         "appendFileSync": 4,
         "renameSync": 21,
         "copyFileSync": 4,

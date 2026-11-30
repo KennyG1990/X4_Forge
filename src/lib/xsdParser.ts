@@ -38,6 +38,11 @@ export interface XsdConfig {
   snapshotTempPath?: string;
   /** optional user-configured X4 debug log path (debuglog.txt) */
   x4LogPath?: string;
+  /**
+   * #97: write the full workspace snapshot into each deploy's staging copy
+   * (`.forge-builds/loose/<mod>/.snapshots`, newest 5 kept). Off (the default) writes and deletes nothing.
+   */
+  deploySnapshots?: boolean;
 }
 
 export interface ResolvedXsdConfig extends XsdConfig {

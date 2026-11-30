@@ -98,6 +98,9 @@ export default function CompileConfirmationModal({
   const [deployFormat, setDeployFormat] = React.useState<'loose' | 'catalog' | null>(null);
   const [formatBusy, setFormatBusy] = React.useState(false);
   const [formatError, setFormatError] = React.useState('');
+  // #97: the staging workspace snapshot is opt-in (server-persisted, like the format).
+  const [deploySnapshots, setDeploySnapshots] = React.useState<boolean | null>(null);
+  const [snapshotBusy, setSnapshotBusy] = React.useState(false);
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -107,6 +110,7 @@ export default function CompileConfirmationModal({
         const res = await fetch('/api/schema/config');
         const data = await res.json();
         if (!cancelled && data?.deployFormat?.format) setDeployFormat(data.deployFormat.format);
+        if (!cancelled && typeof data?.deploySnapshots?.enabled === 'boolean') setDeploySnapshots(data.deploySnapshots.enabled);
       } catch {
         // A read failure leaves the toggle in its unknown state rather than asserting a
         // format the server may not agree with.
@@ -114,6 +118,28 @@ export default function CompileConfirmationModal({
     })();
     return () => { cancelled = true; };
   }, [isOpen]);
+
+  const toggleDeploySnapshots = async () => {
+    if (deploySnapshots === null || snapshotBusy || phase) return;
+    const next = !deploySnapshots;
+    setSnapshotBusy(true);
+    setFormatError('');
+    setDeploySnapshots(next);
+    try {
+      const res = await fetch('/api/schema/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deploySnapshots: next }),
+      });
+      const data = await res.json();
+      if (!res.ok || data?.success === false) throw new Error(data?.error || `Save failed (${res.status})`);
+    } catch (error) {
+      setDeploySnapshots(!next);
+      setFormatError(error instanceof Error ? error.message : 'Could not save the snapshot setting.');
+    } finally {
+      setSnapshotBusy(false);
+    }
+  };
 
   const chooseDeployFormat = async (next: 'loose' | 'catalog') => {
     if (next === deployFormat || formatBusy || phase) return;
@@ -413,6 +439,22 @@ export default function CompileConfirmationModal({
             );
           })}
         </div>
+        <button
+          type="button"
+          onClick={toggleDeploySnapshots}
+          disabled={deploySnapshots === null || snapshotBusy || phase !== null}
+          aria-pressed={deploySnapshots === true}
+          data-testid="deploy-snapshots-toggle"
+          className="w-full text-left flex items-start gap-1.5 p-2 rounded-md border border-white/[0.06] bg-[#090c11] hover:border-white/20 disabled:opacity-60 cursor-pointer"
+        >
+          {deploySnapshots
+            ? <CheckSquare className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-px" />
+            : <Square className="w-3.5 h-3.5 text-slate-600 shrink-0 mt-px" />}
+          <span className="text-[11px] leading-snug text-slate-400">
+            <span className="text-slate-300 font-medium">Keep a workspace snapshot with each deploy</span>
+            {' '}(in the staging copy, newest 5 kept). Off by default: for a large mod each snapshot is over 100 MB, and your mod folder already holds the source.
+          </span>
+        </button>
         {deployFormat === null && !formatError && (
           <div className="text-[11px] text-slate-400">Reading the saved deploy format…</div>
         )}
