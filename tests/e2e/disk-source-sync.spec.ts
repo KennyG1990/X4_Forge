@@ -152,11 +152,17 @@ test('disk-authoritative workspace sync covers clean auto-reload, local-edit gua
       return Boolean(ws?.sourceStamp?.importedWorkspaceHash);
     }).toBe(true);
 
-    // Now that reload stamped importedWorkspaceHash, a subsequent disk edit auto-syncs cleanly.
-    fs.writeFileSync(path.join(modDir, 'content.xml'), CONTENT_XML('350'), 'utf8');
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await expect(versionInput).toHaveValue('350', { timeout: 15_000 });
-    await expect(page.getByTestId('disk-source-drift-banner')).toHaveCount(0);
+    // Now that reload stamped importedWorkspaceHash, later disk edits auto-sync cleanly, and
+    // clean copies are not archived again (DA-2 scale: no full copy per refresh).
+    const archiveDir = path.dirname(refreshBody.replacedCopyArchive.file);
+    const archivesAfterLegacy = fs.readdirSync(archiveDir).filter(name => name.startsWith('replaced_')).length;
+    for (const version of ['345', '350']) {
+      fs.writeFileSync(path.join(modDir, 'content.xml'), CONTENT_XML(version), 'utf8');
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await expect(versionInput).toHaveValue(version, { timeout: 15_000 });
+      await expect(page.getByTestId('disk-source-drift-banner')).toHaveCount(0);
+    }
+    expect(fs.readdirSync(archiveDir).filter(name => name.startsWith('replaced_'))).toHaveLength(archivesAfterLegacy);
 
     // 4. Stale validation honesty: local draft differing from disk surfaces reload CTA in PackageModDoctor.
     await page.evaluate(() => {

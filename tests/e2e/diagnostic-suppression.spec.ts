@@ -9,6 +9,15 @@ import type { ModWorkspace } from '../../src/types';
 import { E2E_API_ORIGIN, E2E_TOKEN } from '../../playwright.config';
 import { ephemeralWorkspaceHeaders, seedServerWorkspace } from './ephemeral';
 
+test.beforeEach(async ({ page }) => {
+  // Beginner mode no longer shows the readiness pills (DA-2, #140); these flows are Expert flows.
+  await page.addInitScript(() => {
+    try {
+      if (!localStorage.getItem('x4_forge_experience_mode')) localStorage.setItem('x4_forge_experience_mode', 'expert');
+    } catch { /* opaque origins have no storage */ }
+  });
+});
+
 const API = E2E_API_ORIGIN;
 const auth = { Authorization: `Bearer ${E2E_TOKEN}`, 'Content-Type': 'application/json' };
 

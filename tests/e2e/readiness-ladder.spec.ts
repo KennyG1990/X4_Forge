@@ -28,6 +28,12 @@ async function waitForApp(page: Page) {
 
 test.beforeEach(async ({ page }) => {
   await seedServerWorkspace(workspace);
+  // Beginner mode no longer shows the readiness pills (DA-2, #140); these flows are Expert flows.
+  await page.addInitScript(() => {
+    try {
+      if (!localStorage.getItem('x4_forge_experience_mode')) localStorage.setItem('x4_forge_experience_mode', 'expert');
+    } catch { /* opaque origins have no storage */ }
+  });
   await page.addInitScript(() => {
     localStorage.removeItem('x4_forge_experience_confirmations');
     localStorage.removeItem('x4_mod_studio_workspace');

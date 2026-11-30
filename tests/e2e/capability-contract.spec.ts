@@ -122,8 +122,14 @@ test('Agent Keys guides an exact contract-only key and proves its effective subs
   const row = await page.evaluate(async (label) => {
     const keysResponse = await fetch('/api/agent/keys');
     const keys = await keysResponse.json();
-    return keys.keys.find((candidate: { label?: string }) => candidate.label === label);
+    const found = keys.keys.find((candidate: { label?: string }) => candidate.label === label);
+    // New keys default to account-level (unbound, #146): they address the Studio's selected
+    // workspace through x-workspace-id rather than carrying a bound workspace id.
+    const selected = (window as unknown as { __X4_WORKSPACE_CONTEXT__?: { getWorkspaceId(): string } })
+      .__X4_WORKSPACE_CONTEXT__?.getWorkspaceId();
+    return found ? { ...found, workspaceId: found.workspaceId || selected } : found;
   }, label);
+  expect(typeof row?.workspaceId).toBe('string');
   const effectiveResponse = await withClosingApiRequest(page.request).get('/api/agent/capabilities/effective', {
     headers: {
       Authorization: `Bearer ${token}`,
