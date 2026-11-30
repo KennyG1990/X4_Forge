@@ -37,13 +37,16 @@ const {APP_VERSION, APP_BUILD} = (() => {
     }
     return '0.0.0';
   })();
-  const git = (cmd: string) =>
-    execSync(cmd, {cwd: __dirname, stdio: ['ignore', 'pipe', 'ignore']}).toString().trim();
+  const gitRaw = (cmd: string) =>
+    execSync(cmd, {cwd: __dirname, stdio: ['ignore', 'pipe', 'ignore']}).toString();
+  const git = (cmd: string) => gitRaw(cmd).trim();
   try {
     const isShallow = git('git rev-parse --is-shallow-repository') === 'true';
     const sha = git('git rev-parse --short HEAD');
     const date = git('git show -s --format=%cs HEAD'); // commit date, YYYY-MM-DD
-    const trackedDirtyLines = git('git status --porcelain --untracked-files=no')
+    // Porcelain lines start with a two-column status (" M path"): trimming the whole output would
+    // eat the first line's leading space, shift its path and mark release metadata as dirty.
+    const trackedDirtyLines = gitRaw('git status --porcelain --untracked-files=no')
       .split(/\r?\n/)
       .filter(Boolean)
       .filter(line => {
