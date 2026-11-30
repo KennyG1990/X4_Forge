@@ -48,7 +48,13 @@ jobs:
         run: |
           set -euo pipefail
           jq -r .comment "$RUNNER_TEMP/result.json" > "$RUNNER_TEMP/comment.md"
-          gh issue comment "$NUMBER" --edit-last -F "$RUNNER_TEMP/comment.md" || gh issue comment "$NUMBER" -F "$RUNNER_TEMP/comment.md"
+          # Update our own verdict comment (found by its marker) instead of adding a new one on every edit.
+          id="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${NUMBER}/comments" --paginate --jq '[.[] | select(.body | startswith("<!-- knowledge-gate -->"))] | last | .id // empty')"
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${id}" -F body=@"$RUNNER_TEMP/comment.md" >/dev/null
+          else
+            gh issue comment "$NUMBER" -F "$RUNNER_TEMP/comment.md"
+          fi
           label="$(jq -r '.labels[0]' "$RUNNER_TEMP/result.json")"
           other="knowledge-verified"; [ "$label" = "knowledge-verified" ] && other="knowledge-rejected"
           gh issue edit "$NUMBER" --add-label "$label" --remove-label "$other" || gh issue edit "$NUMBER" --add-label "$label"
@@ -73,4 +79,11 @@ jobs:
           git push --force origin "$branch"
           title="Knowledge: $(jq -r '.page.fileName' "$RUNNER_TEMP/result.json" | sed 's/\.md$//')"
           body="Proposed by the knowledge gate from #$NUMBER after static checks (no code was run). Replacement: $(jq -r .replacement "$RUNNER_TEMP/result.json"). The owner reviews and runs the full validator locally before merging. Merging publishes the page to the wiki."
-          gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --title "$title" --body "$body" || gh pr edit "$branch" --body "$body" || echo "A pull request could not be created (the repository setting that lets Actions create pull requests may be off)."
+          if ! gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --title "$title" --body "$body"; then
+            if gh pr view "$branch" >/dev/null 2>&1; then
+              gh pr edit "$branch" --body "$body"
+            else
+              # The repository setting "Allow GitHub Actions to create and approve pull requests" is off: leave a one-click link.
+              gh issue comment "$NUMBER" --body "<!-- knowledge-gate-pr -->The page is staged on branch \`$branch\`. Open the pull request here: https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}?expand=1"
+            fi
+          fi

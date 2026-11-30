@@ -200,6 +200,7 @@ export function renderVerdictComment(v: IntakeVerdict): string {
     ? `**Accepted at the \`${v.grantedTier}\` tier.** ${v.replacement ? 'A pull request replacing an existing page is opened for the owner.' : 'A pull request adding this page is opened for the owner to approve.'}`
     : v.status === 'needs-quorum' ? '**Staged: waiting for independent proof.**' : '**Not accepted yet.** Edit the issue to fix the points below; the check runs again on every edit.';
   return [
+    '<!-- knowledge-gate -->',
     head, '',
     ...(v.reasons.length ? ['Points to fix:', ...v.reasons.map(r => `- ${r}`), ''] : []),
     ...(v.notes.length ? ['Notes:', ...v.notes.map(n => `- ${n}`), ''] : []),
