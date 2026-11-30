@@ -51,6 +51,8 @@
     "test:project-check-lua": "tsx scripts/project-check-lua.selftest.ts",
     "test:project-check-multiworker": "tsx scripts/project-check-multiworker.selftest.ts",
     "test:config-read-safety": "tsx scripts/config-read-safety.selftest.ts",
+    "faction:matrix": "tsx scripts/x4faction-matrix.ts",
+    "test:faction-matrix": "tsx scripts/x4faction-matrix.ts --selftest",
     "test:validate-named-files": "tsx scripts/validate-named-files.selftest.ts",
     "test:project-validation-overlay": "tsx scripts/project-validation-overlay.selftest.ts",
     "test:disk-authority": "tsx src/lib/workspaceSourceSync.selftest.ts",
