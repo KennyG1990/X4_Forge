@@ -44,6 +44,7 @@ import {
   type EffectiveMdReferenceContext, type MdEffectiveLibraryInput, type MdLibraryBaseline,
 } from '../lib/mdEffectiveLibraryPurpose';
 import { buildScriptPropertyIndex, formatScriptPropertyFinding, lintScriptPropertyChains, type ScriptPropertyCorrection, type ScriptPropertyFinding, type ScriptPropertyIndex } from "../lib/scriptProperties";
+import { lintVanillaPropertyPrecedent, type VanillaPropertyPrecedent } from "../lib/vanillaPropertyPrecedent";
 import { checkXmlWellformed } from "../lib/xmlWellformed";
 import { analyzeAiscript, lintAiscriptCalls, type AiscriptLintFinding } from "../lib/aiscriptLint";
 import {
@@ -483,7 +484,9 @@ export function runProjectValidation(
     /** Native preview uses the loaded vocabulary. Exact recheck also works after the last finding. */
     scriptPropertyAuthority?: 'offer' | 'verify';
     incremental?: boolean; canonicalMd?: CanonicalMdValidationOptions;
-    additiveOnly?: boolean; vanillaAdditiveIndex?: VanillaAdditiveIndex } = {},
+    additiveOnly?: boolean; vanillaAdditiveIndex?: VanillaAdditiveIndex;
+    /** VP-1: vanilla property-read precedent. Production callers pass the committed index; absent means not run. */
+    propertyPrecedent?: VanillaPropertyPrecedent | null } = {},
 ): ProjectValidationResult {
   const fileKeys = new Map<ProjectFile, string>();
   const fileIdentity = (file: ProjectFile): string => {
@@ -949,6 +952,22 @@ export function runProjectValidation(
             ? { ...finding, correction: { ...correction, sourceSha256 } }
             : finding);
         }));
+        if (opts.propertyPrecedent) {
+          const precedent = opts.propertyPrecedent;
+          scriptPropertyFindings.push(...fact('vanilla-precedent', f, [propertyGeneration, precedent.typedReads, precedent.files], () =>
+            lintVanillaPropertyPrecedent(source, spIndex, precedent, { filePath: f.path }).map((hit): ProjectScriptPropertyFinding => ({
+              code: hit.code,
+              severity: hit.severity,
+              chain: hit.chain.trim(),
+              segment: hit.property,
+              filePath: f.path,
+              line: hit.line,
+              column: hit.column,
+              typeContext: { datatype: hit.datatype, confidence: 'declared' },
+              suggestions: hit.alternatives,
+              detail: hit.detail,
+            }))));
+        }
       }
     }
   }

@@ -204,6 +204,10 @@ import { applyProjectCheckCoverage, buildValidationEvidence, decodeValidationSou
 import { runX4UiIntegrationSelftest } from "./src/server/x4UiIntegration.selftest";
 import { buildRemediationCapsules, runAgentLoopSelftest, runRepairLoop, type LoopDiagnostic } from "./src/lib/agentLoop";
 import { assessSourceSync, hashFolderFingerprint, isSourceFolderFingerprint, runCompileFidelitySelftest } from "./src/lib/compileFidelity";
+import { COMMITTED_VANILLA_PROPERTY_PRECEDENT, runVanillaPropertyPrecedentSelftest } from "./src/lib/vanillaPropertyPrecedent";
+
+/** VP-1: committed vanilla X4 9.00 property-read precedent (regenerate with scripts/vanilla-property-precedent.ts). */
+const VANILLA_PROPERTY_PRECEDENT = COMMITTED_VANILLA_PROPERTY_PRECEDENT;
 import { workspaceContentHash, workspaceSnapshotHash, runWorkspaceIdentitySelftest } from "./src/lib/workspaceIdentity";
 import { buildWorkspaceConflictPreview, runWorkspaceConflictSelftest } from "./src/lib/workspaceConflict";
 import { DestructiveRecoveryStore, RECOVERY_MAX_WORKSPACE_BYTES, runDestructiveRecoverySelftest, type DeploymentRecoveryRecord, type FileRecoveryRecord } from "./src/lib/destructiveRecovery";
@@ -9565,6 +9569,7 @@ function runFullWorkspaceValidation(
     references,
     jobsVocabulary: getJobsVocabulary(),
     waresVocabulary: getWaresVocabulary(),
+    propertyPrecedent: VANILLA_PROPERTY_PRECEDENT,
     canonicalMd: { read: readCanonicalMdForValidation,
       skippedFiles: [...diskSkipped, ...omittedWorkspaceMdSources(ws, project.files)] },
   });
@@ -13915,6 +13920,7 @@ function validateProjectRequest(req: express.Request, res: express.Response, lea
     const references = (() => { try { return getReferenceSets(); } catch { return undefined; } })();
     let canonicalMd: CanonicalMdConsultation | undefined;
     const result = runProjectValidation(project, { references, jobsVocabulary: getJobsVocabulary(), waresVocabulary: getWaresVocabulary(),
+      propertyPrecedent: VANILLA_PROPERTY_PRECEDENT,
       scriptPropertyAuthority: correctionWorkspace ? (correctionPhase === '1' ? 'verify' : 'offer') : undefined,
       canonicalMd: { read: readCanonicalMdForValidation, skippedFiles: source.mode === 'fromPath' ? source.skipped : undefined,
         consulted: memo => { canonicalMd = memo; } } });
@@ -14864,6 +14870,7 @@ const SELFTESTS: Record<string, () => unknown> = {
   "node-toolbox-selftest": runNodeToolboxSelftest,
   "readiness-selftest": runReadinessSelftest,
   "experience-mode-selftest": runExperienceModeSelftest,
+  "vanilla-property-precedent-selftest": runVanillaPropertyPrecedentSelftest,
   "x4-ui-integration-selftest": runX4UiIntegrationSelftest,
 };
 registerSelftests(app, PUBLIC_READONLY_GETS, SELFTESTS, errorMessage);
@@ -22627,6 +22634,7 @@ function buildDeployProjectValidation(modId: string, snapshot: DeploymentSnapsho
     files: snapshot.files,
   } as any, {
     references, jobsVocabulary: getJobsVocabulary(), waresVocabulary: getWaresVocabulary(),
+    propertyPrecedent: VANILLA_PROPERTY_PRECEDENT,
     canonicalMd: { read: readCanonicalMdForValidation, skippedFiles: snapshot.skipped,
       consulted: memo => { canonicalMd = memo; } },
   });

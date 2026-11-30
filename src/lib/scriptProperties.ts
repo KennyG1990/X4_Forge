@@ -129,7 +129,8 @@ export interface ScriptPropertyCorrection {
 }
 
 export interface ScriptPropertyFinding {
-  code: 'scriptproperty.unknown' | 'scriptproperty.requires_subselector' | 'scriptproperty.unresolved_type' | 'scriptproperty.non_blackboard_variable';
+  code: 'scriptproperty.unknown' | 'scriptproperty.requires_subselector' | 'scriptproperty.unresolved_type' | 'scriptproperty.non_blackboard_variable'
+    | 'scriptproperty.no_vanilla_precedent';
   severity: 'warning' | 'info';
   /** the full chain as written, e.g. "$station.controlentity" */
   chain: string;
@@ -1827,8 +1828,171 @@ function propertyTypeLabel(context: NonNullable<ScriptPropertyFinding['typeConte
   return ` (variable datatype hint "${context.datatype}")`;
 }
 
+// --- VP-1: typed property reads (vanilla-precedent lint input) ---------------------------
+
+export interface TypedPropertyRead {
+  /** Datatype of the proven receiver this property head was read on. */
+  datatype: string;
+  /** Lower-case property head as authored (`resources`, `yieldrating`). */
+  head: string;
+  /** Source text of the chain up to and including this head. */
+  chain: string;
+  /**
+   * What follows the head: '' when the chain ends here (the bare value is used), '?' for an
+   * existence read, '{}' for a selector, otherwise the next property segment (`list`, `count`).
+   */
+  next: string;
+  line: number;
+  column: number;
+}
+
+/**
+ * Variables whose every binding in this script agrees on one known datatype: find_* /
+ * create_* producers (single result), typed params, and set_value of a resolvable static
+ * chain. Any other writer, a multiple producer or a disagreement makes the variable
+ * unproven. MD and AI script variables are file-scoped here, so this is conservative.
+ */
+export function collectProvenVariableDatatypes(root: Element | null, index: ScriptPropertyIndex): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!root || root.namespaceURI || (root.tagName !== 'mdscript' && root.tagName !== 'aiscript')) return out;
+  const bindings = new Map<string, Set<string>>();
+  const addBinding = (rawVar: string, datatype: string) => {
+    const match = /^\$[A-Za-z_]\w*$/.exec(rawVar.trim());
+    if (!match) return;
+    const key = match[0].toLowerCase();
+    const set = bindings.get(key) || new Set<string>();
+    set.add(datatype);
+    bindings.set(key, set);
+  };
+  const elements = root.getElementsByTagName('*');
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (el.namespaceURI) continue;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'param' && el.parentElement?.tagName.toLowerCase() === 'params') {
+      const pname = (el.getAttribute('name') || '').trim();
+      const ptype = (el.getAttribute('type') || '').trim().toLowerCase();
+      if (pname) addBinding(`$${pname}`, ptype && index.model.datatypes.has(ptype) ? ptype : 'UNKNOWN');
+      continue;
+    }
+    const producedType = SINGLE_COMPONENT_PRODUCER_TAGS[tag];
+    if (producedType) {
+      const target = el.getAttribute('name') || '';
+      const multiple = /^(?:true|1)$/i.test((el.getAttribute('multiple') || '').trim());
+      if (target) addBinding(target, multiple ? 'UNKNOWN' : producedType);
+      const groupTarget = el.getAttribute('groupname') || '';
+      if (groupTarget) addBinding(groupTarget, 'UNKNOWN');
+      continue;
+    }
+    if (tag === 'set_value') {
+      const target = el.getAttribute('name') || '';
+      if (target && /^\$[A-Za-z_]\w*$/.test(target.trim())) {
+        const exact = (el.getAttribute('exact') || '').trim();
+        const resolved = exact && !el.getAttribute('operation') ? resolveStaticChainDatatypes(exact, index) : null;
+        if (resolved?.length === 1) addBinding(target, resolved[0]);
+        else addBinding(target, 'UNKNOWN');
+      }
+      continue;
+    }
+    for (const attr of BLACKBOARD_MUTATING_VAR_ATTRS) {
+      const val = el.getAttribute(attr);
+      if (val && /^\$[A-Za-z_]\w*$/.test(val.trim())) addBinding(val, 'UNKNOWN');
+    }
+  }
+  for (const [varLower, types] of bindings) {
+    if (types.size !== 1) continue;
+    const [only] = [...types];
+    if (only !== 'UNKNOWN' && index.model.datatypes.has(only)) out.set(varLower, only);
+  }
+  return out;
+}
+
+/**
+ * Datatype named by a variable's own name tokens (`$TargetSector` -> sector, `$station_b` ->
+ * station). Egosoft scripts name receivers after their datatype consistently; this hint is
+ * used only to widen the vanilla precedent index (more precedent means fewer warnings),
+ * never to decide that a mod read is suspicious.
+ */
+export function variableNameDatatypeHint(rawVar: string, index: ScriptPropertyIndex): string | undefined {
+  const name = rawVar.replace(/^\$/, '');
+  if (!/^[A-Za-z_]\w*$/.test(name)) return undefined;
+  const tokens = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[\s_]+/).map(token => token.toLowerCase()).filter(Boolean);
+  const candidates = [tokens[tokens.length - 1], tokens[0], tokens.join('')];
+  const usable = (candidate: string | undefined): candidate is string => Boolean(candidate && candidate.length >= 3
+    && index.model.datatypes.has(candidate) && !index.model.datatypes.get(candidate)?.pseudo);
+  for (const candidate of candidates) if (usable(candidate)) return candidate;
+  // `$locorder`, `$homesector`: the longest datatype name the lower-case name ends with.
+  const lower = name.toLowerCase();
+  let best: string | undefined;
+  for (const [datatype, entry] of index.model.datatypes) {
+    if (datatype.length >= 4 && !entry.pseudo && lower.endsWith(datatype) && (!best || datatype.length > best.length)) best = datatype;
+  }
+  return best;
+}
+
+/**
+ * Every property head read on a receiver whose datatype is proven: a proven variable root,
+ * or any later segment of a chain whose prefix resolves through scriptproperties.xml
+ * (`player.sector.X`, `$ship.sector.X`). Selectors and optional reads end the typed walk
+ * after recording the head they qualify.
+ */
+export function collectTypedPropertyReads(
+  xml: string,
+  index: ScriptPropertyIndex,
+  opts: { nameHints?: boolean } = {},
+): TypedPropertyRead[] {
+  if (!index.loaded) return [];
+  const root = parseScriptDocumentRoot(xml);
+  if (!root || root.namespaceURI || (root.tagName !== 'mdscript' && root.tagName !== 'aiscript')) return [];
+  const proven = collectProvenVariableDatatypes(root, index);
+  const masked = maskNonExpressionSpans(xml);
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < xml.length; i++) if (xml.charCodeAt(i) === 10) lineStarts.push(i + 1);
+  const position = (offset: number) => {
+    let lo = 0, hi = lineStarts.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (lineStarts[mid] <= offset) lo = mid; else hi = mid - 1;
+    }
+    return { line: lo + 1, column: offset - lineStarts[lo] + 1 };
+  };
+  const out: TypedPropertyRead[] = [];
+  for (const chain of parseExpressionChains(masked)) {
+    const rootRaw = chain.root.raw;
+    const variable = rootRaw.startsWith('$');
+    const variableTypes: Record<string, string> = {};
+    let datatype: string | undefined;
+    if (variable) {
+      datatype = proven.get(rootRaw.toLowerCase()) ?? (opts.nameHints ? variableNameDatatypeHint(rootRaw, index) : undefined);
+      if (!datatype) continue;
+      variableTypes[rootRaw] = datatype;
+    } else if (!index.model.keywords.has(chain.root.name)) {
+      continue;
+    }
+    for (let i = 0; i < chain.segments.length; i++) {
+      const segment = chain.segments[i];
+      if (segment.kind !== 'property') break;
+      if (datatype) {
+        const { line, column } = position(segment.start);
+        const following = chain.segments[i + 1];
+        const next = segment.optional ? '?'
+          : !following ? ''
+            : following.kind === 'property' ? following.name.toLowerCase() : '{}';
+        out.push({ datatype, head: segment.name.toLowerCase(), chain: xml.slice(chain.start, segment.end), next, line, column });
+      }
+      if (segment.optional) break;
+      const trace = traceScriptPropertyExpression(masked.slice(chain.start, segment.end), index, { variableTypes });
+      const next = trace.status === 'resolved' ? trace.resultType : undefined;
+      datatype = next && index.model.datatypes.has(next) ? next : undefined;
+      if (!datatype) break;
+    }
+  }
+  return out;
+}
+
 export function formatScriptPropertyFinding(finding: ScriptPropertyFinding): string {
-  if (finding.code === 'scriptproperty.unresolved_type' || finding.code === 'scriptproperty.non_blackboard_variable') {
+  if (finding.code === 'scriptproperty.unresolved_type' || finding.code === 'scriptproperty.non_blackboard_variable'
+    || finding.code === 'scriptproperty.no_vanilla_precedent') {
     return finding.detail;
   }
   const context = finding.typeContext ? propertyTypeLabel(finding.typeContext) : '';

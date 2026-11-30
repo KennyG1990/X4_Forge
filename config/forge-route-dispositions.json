@@ -178,6 +178,7 @@
     "src/lib/uiWidgetValidate.ts",
     "src/lib/validationDelta.ts",
     "src/lib/validationEvidence.ts",
+    "src/lib/vanillaPropertyPrecedent.ts",
     "src/lib/vanillaUiReference.ts",
     "src/lib/waresContentLint.ts",
     "src/lib/waresJobsParser.ts",
@@ -2837,6 +2838,18 @@
       ],
       "resourceClass": "workspace",
       "workspaceMode": "required"
+    },
+    "GET /api/agent/vanilla-property-precedent-selftest": {
+      "disposition": "public-selftest",
+      "owner": "runVanillaPropertyPrecedentSelftest",
+      "registrations": 1,
+      "agentScopes": [
+        "read",
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "public",
+      "workspaceMode": "optional"
     },
     "GET /api/agent/vanilla-ui-harvest": {
       "disposition": "legacy-public",

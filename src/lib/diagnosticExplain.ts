@@ -227,6 +227,16 @@ const GUIDANCE: Array<{ matches: (code: string) => boolean; value: Guidance }> =
     },
   },
   {
+    matches: code => code === 'scriptproperty.no_vanilla_precedent',
+    value: {
+      title: 'Vanilla X4 never reads this property this way on this kind of object',
+      why: 'scriptproperties.xml declares the property, but no vanilla MD or AI script reads it on this receiver datatype, or vanilla only ever reads it through a continuation (such as .list or .count) while this expression uses the bare value.',
+      impact: 'Declared-but-unused properties and bare pseudo values have failed at runtime on every object ("Property lookup failed", "Evaluated value \'null\' is not a list") while every static gate passed.',
+      next: 'Use the form vanilla reads that the finding names (for example .resources.list or .yieldrating.{$ware} on a sector), or verify the read in game and review this exact chain.',
+      basis: 'X4 9.00 vanilla MD and AI script property-read precedent index (config/vanilla-property-precedent.json)',
+    },
+  },
+  {
     matches: code => code.startsWith('scriptproperty.'),
     value: {
       title: 'Script-property chain is not proven',
@@ -848,6 +858,14 @@ export function runDiagnosticExplainSelftest() {
       && /\(value\)s/.test(numericTimeExplain.next)
       && /type time/i.test(numericTimeExplain.impact),
     numericTimeExplain,
+  );
+  const precedentExplain = make('scriptproperty.no_vanilla_precedent', 'warning');
+  check(
+    'scriptproperty.no_vanilla_precedent receives vanilla-precedent guidance (VP-1)',
+    precedentExplain.title.startsWith('Vanilla X4 never reads')
+      && precedentExplain.next.includes('.resources.list')
+      && precedentExplain.basis.includes('precedent'),
+    precedentExplain,
   );
   const resourcesExplain = make('md_pitfall.resources_existence', 'warning');
   check(
