@@ -48,6 +48,30 @@ Legend: **Y** = offered per the cited source; **P** = partial; **-** = not offer
 
 Tool statuses from S1 worth knowing: the older asset converter and the animation converter are marked outdated in favour of the Blender tools; several generators are marked work in progress.
 
+## Per-capability detail: what others do, what the Forge has, the gap, value and cost
+
+Value = benefit to a working modder (High / Medium / Low). Cost = rough effort to close (Low = days, Medium = 1 to 2 weeks, High = weeks or an architecture decision). Status is as of this document.
+
+| # | Capability | What the other tool does (source) | What the Forge has | Gap | Value | Cost | Status |
+|---|---|---|---|---|---|---|---|
+| 1 | Use the game's own catalogs without unpacking | X4CodeSense reads `.cat`/`.dat` in place and can write catalogs (S3); the Egosoft catalog tool and X4 Customizer pack and unpack (S1, S4) | A catalog reader and writer for schema extraction and deploy; reference checks used an unpacked corpus only | A modder with no unpacked copy got a partial validator | High | Medium | Closed in v1 (#154): install-catalog cache, setting, background build. Lazy reads and diff/subst layers open |
+| 2 | Run checks in CI from a repository | X4CodeSense ships a command-line checker for CI (S3); the Claude toolkit ships a validator CLI (S5) | `x4validate` CLI with text, JSON, SARIF and GitHub formats and a named-file mode | It needed a Forge checkout; no guide or workflow | High | Low | Closed in v1 (#155): guide, sample workflow, composite Action. No npm package, not run in hosted CI |
+| 3 | Version migration advice (older X4 to 9.0) | The Claude toolkit carries a 7.x to 9.0 migration map and an XSD-based check (S5) | Version diff and rule-pack work is tracked, not shipped | No "your mod uses something removed or changed in 9.0" report | Medium-high | Medium | Open (#13, #10) |
+| 4 | Galaxy and highway authoring or checking | Community sector, universe and region generators listed by the Egosoft wiki (S1) | Read-only galaxy map; new advisory highway endpoint check (#90 v1); sector editor integration planned (#43) | No guided authoring of sectors, zones and highways; only a consistency check | Medium | High (authoring) / Low (more checks) | Partial: #90 v1 done; #43 open |
+| 5 | Shareable rebalance recipes | X4 Customizer offers parameterized transforms and analyses as plugins (S4); the Egosoft wiki lists a macro table editor and a diff generator (S1) | Bounded numeric bulk transforms with simulation first, patch workbench with undo | No way to save, share and re-run a named rebalance recipe across game versions | Medium | Medium | Open (groundwork in `bulkTransformRecipe`) |
+| 6 | Reference code lens, inlay hints, folding | X4CodeSense release notes mention them (S3, unverified detail) | All three ship in `vscode-extension/src/x4IdeFeatures.ts` | None | n/a | n/a | Not a gap (correction) |
+| 7 | Load-order and diff-selector validation against the merged tree | The Claude toolkit checks that every `sel=` resolves against base, DLC and enabled mods (S5) | Effective-tree resolution, selector analysis, load-order winners, patch simulation | Parity | n/a | n/a | Parity |
+| 8 | Agent and MCP interface | X4CodeSense ships an MCP server (S3) | Capability-gated MCP and agent API (120 aliases) | Parity; the Forge has more write-side safety | n/a | n/a | Parity or ahead |
+| 9 | 3D assets, animations, paintmods | Egosoft Blender mod tools and community converters (S1) | None | Whole domain missing | Medium | Very high | Out of scope: point to the official tools |
+
+## Top five gaps to close (proposed)
+
+1. **Catalogs in place:** finish lazy reads and interpret subst and diff layers once their precedence is confirmed from a primary source (#154, partly closed).
+2. **CI checker distribution:** publish an npm package or a pinned release asset, and run the sample workflow in hosted CI once (#155, partly closed).
+3. **Version migration advisor:** the largest remaining correctness gap for mods written against older X4 versions (#13, #10).
+4. **Rebalance recipes:** named, shareable, re-runnable bulk transforms on top of the existing simulation-first engine.
+5. **Galaxy authoring:** extend the highway check to sectors and zones, then decide on guided authoring (#90, #43).
+
 ## What the Forge already does better
 
 1. **Close the loop with the running game.** Marker readback, game-log load evidence anchored to the deploy, Lua boot coverage and receipts exist in the Forge and in none of the other tools read here.
@@ -57,22 +81,9 @@ Tool statuses from S1 worth knowing: the older asset converter and the animation
 5. **Whole-project reasoning:** effective base/DLC/extension documents, load-order winners, MD to Lua event wiring, and package completeness.
 6. **Honest limits.** Findings carry coverage gaps ("unavailable", "incomplete") instead of silent passes; the new faction matrix and evidence pack follow the same rule.
 
-## Gaps the Forge should close, ranked
-
-Ranking = value to modders first, then effort (low is better). Existing issues are linked rather than duplicated.
-
-| # | Gap | Value | Effort | Existing owner | Action |
-|---|---|---|---|---|---|
-| 1 | **No unpack step: read game catalogs in place.** Other tools read `.cat`/`.dat` directly; the Forge needs a separately prepared unpacked corpus, which is the first thing a new modder trips on. | High | Medium | Rust catalog crate in #139 (architecture, owner decision pending) | New [Feature] for a TypeScript reader feeding the existing corpus, independent of the Rust slice |
-| 2 | **CI distribution.** A published command-line checker and a ready workflow let a mod repository gate itself without installing the Studio. The engine exists (`x4validate`); only packaging, docs and a sample workflow are missing. | High | Low | none | New [Feature] |
-| 3 | ~~Editor polish: code lens, inlay hints, folding~~ **Withdrawn (correction 2026-11-30):** the Forge already ships all three (see the table row above); the first draft searched only `src/`, not `vscode-extension/`. | n/a | n/a | n/a | #156 closed as not a gap |
-| 4 | **Version migration advisor** (a mod written for an older X4 version checked against the current schemas, with a migration map). | Medium-high | Medium | #13, #10 | Prioritise inside #13; no new issue |
-| 5 | **Galaxy authoring helpers** (sector/highway consistency, region generation). | Medium | High | #43, #90 | Keep as planned: #90 narrowed first |
-| 6 | **Shareable rebalance recipes/plugins** (the transform-library style of the customizer tool). | Medium | Medium | `bulkTransformRecipe` groundwork; no issue | Defer; revisit after #91 and #89 |
-| 7 | **3D asset pipeline.** | Medium | Very high | none | Out of scope: point to the official Blender tools |
-
 ## Notes and caveats
 
+- Withdrawn from the first draft: editor polish (code lens, inlay hints, folding) is not a gap; the Forge already ships it.
 - This is a feature-level comparison from documentation, not a hands-on benchmark. Diagnostic accuracy and false-positive rates of each tool were not measured here; the Forge's own corpus audits (zero false positives on vanilla for the vanilla-precedent lint) are the only measured numbers cited, and they are in the linked issues.
 - X4CodeSense's detailed capabilities beyond its README (rename through patches, code lens, inlay hints, folding) come from release-note titles seen in a search result; the README itself does not list them. 
 - The community catalog and generator tools change often; statuses are as listed by the Egosoft wiki on the date above.
