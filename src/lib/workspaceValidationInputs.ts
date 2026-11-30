@@ -12,6 +12,12 @@ interface WorkspaceValidationInputOrigins {
 }
 
 export interface WorkspaceValidationInputs extends WorkspaceValidationInputOrigins {
+  /**
+   * `workspace`: the canvas copy, with disk files filling paths it does not model.
+   * `disk`: the copy is behind its source folder, so only the current disk files
+   * (plus explicit editor overrides) were validated; the stale copy was not mixed in.
+   */
+  basis?: 'workspace' | 'disk';
   sourceHash?: string;
   sourceHashScope?: ValidationEvidence['hashScope'];
   diskSource: 'unlinked' | 'unavailable' | 'read';
@@ -25,7 +31,9 @@ export function selectWorkspaceValidationFiles(
   files: Readonly<Record<string, string>>,
   diskFiles: readonly ProjectFile[],
   overridePaths?: ReadonlySet<string>,
+  options: { diskAuthoritative?: boolean } = {},
 ) {
+  if (options.diskAuthoritative) return selectDiskAuthoritativeFiles(files, diskFiles, overridePaths);
   const byPath = new Map<string, ProjectFile>(
     Object.entries(files).map(([filePath, content]) => [filePath.toLowerCase(), {
       path: filePath, kind: classifyPath(filePath), content: String(content),
@@ -56,5 +64,33 @@ export function selectWorkspaceValidationFiles(
       if (origins.differentDiskPaths.length < MAX_DIFFERENT_DISK_PATHS) origins.differentDiskPaths.push(file.path);
     }
   }
+  return { byPath, origins };
+}
+
+/**
+ * DA-2 (#140): a copy that is behind disk is never mixed with disk files. Validate the
+ * current disk files only; explicit editor overrides (unsaved buffers for named paths)
+ * still win for their own paths because the author is looking at them right now.
+ */
+function selectDiskAuthoritativeFiles(
+  files: Readonly<Record<string, string>>,
+  diskFiles: readonly ProjectFile[],
+  overridePaths?: ReadonlySet<string>,
+) {
+  const byPath = new Map<string, ProjectFile>();
+  for (const file of diskFiles) byPath.set(file.path.toLowerCase(), file);
+  let overrideFiles = 0;
+  for (const [filePath, content] of Object.entries(files)) {
+    if (!overridePaths?.has(filePath)) continue;
+    byPath.set(filePath.toLowerCase(), { path: filePath, kind: classifyPath(filePath), content: String(content) });
+    overrideFiles++;
+  }
+  const origins: WorkspaceValidationInputOrigins | undefined = overridePaths && {
+    workspaceFiles: 0,
+    overrideFiles,
+    diskFiles: diskFiles.filter(file => typeof file.content === 'string').length,
+    differentDiskFileCount: 0,
+    differentDiskPaths: [],
+  };
   return { byPath, origins };
 }

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sourceFingerprint": "1324710c0c3f6cc98851149955f13e7603d0a3db3b0ce2dc07b204678321c4f3",
+  "sourceFingerprint": "583a2d734b12650f5a1353c00272d805af73d261d1b3b6ab0e4fcdcddf45d003",
   "policy": "Every raw production filesystem mutation source is count-pinned here. Authoritative files use atomic sibling promotion; stronger tree, archive, append-log, SQLite, retention, ephemeral, and fixture contracts remain explicit exceptions.",
   "writers": [
     {
@@ -10,7 +10,7 @@
         "appendFileSync": 4,
         "renameSync": 21,
         "copyFileSync": 4,
-        "mkdirSync": 45,
+        "mkdirSync": 46,
         "rmSync": 45,
         "rmdirSync": 1,
         "unlinkSync": 7,
@@ -28,6 +28,7 @@
       "owners": [
         "writeWorkspaceFileGuarded, removeWorkspaceFileGuarded, executeFileRecoveryRestore, and fs/create",
         "snapshot create/prune/delete/restore",
+        "replaced workspace copy archive (archiveReplacedWorkspaceCopy, DA-2 #140; atomic, never pruned)",
         "copyRegularTree and synchronizeRegularTree",
         "replaceValidatedDeployment and recovery",
         "compileWorkspaceToFolder scratch cleanup",

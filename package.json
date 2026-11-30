@@ -51,6 +51,7 @@
     "test:project-check-lua": "tsx scripts/project-check-lua.selftest.ts",
     "test:project-check-multiworker": "tsx scripts/project-check-multiworker.selftest.ts",
     "test:project-validation-overlay": "tsx scripts/project-validation-overlay.selftest.ts",
+    "test:disk-authority": "tsx src/lib/workspaceSourceSync.selftest.ts",
     "test:reference-completeness": "tsx scripts/reference-completeness.selftest.ts",
     "test:bulk-performance": "tsx scripts/bulk-transform-performance.ts",
     "test:studio-layout": "tsx scripts/studio-layout-check.ts",

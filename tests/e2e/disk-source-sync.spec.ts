@@ -36,7 +36,7 @@ const VALID_AISCRIPT = `<?xml version="1.0" encoding="utf-8"?>
 </aiscript>
 `;
 
-test('disk-authoritative workspace sync covers clean auto-reload, local-edit guard, legacy migration, and validation reload (#140)', async ({ request, page }) => {
+test('disk-authoritative workspace sync covers clean auto-reload, local-edit guard, legacy auto-refresh with archive, and validation reload (#140)', async ({ request, page }) => {
   test.setTimeout(120_000);
   const headers = await ephemeralWorkspaceHeaders(true);
   const runRoot = path.resolve('test-results/disk-source-sync', `run-${randomUUID()}`);
@@ -112,7 +112,8 @@ test('disk-authoritative workspace sync covers clean auto-reload, local-edit gua
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 
     await expect(page.getByTestId('disk-source-drift-banner')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId('disk-source-drift-banner')).toContainText('Local edits present');
+    await expect(page.getByTestId('disk-source-drift-banner')).toContainText('Unsaved Studio edits');
+    await expect(page.getByTestId('disk-source-dismiss-btn')).toContainText('keep my unsaved Studio edits');
     await expect(page.getByTestId('disk-version-drift-notice')).toContainText('340');
     await expect(versionInput).toHaveValue('331');
 
@@ -121,7 +122,8 @@ test('disk-authoritative workspace sync covers clean auto-reload, local-edit gua
     await expect(page.getByTestId('x4-version-preview')).toContainText('v3.40');
     await expect(page.getByTestId('disk-source-drift-banner')).toHaveCount(0);
 
-    // 3. Negative guard: legacy workspace without importedWorkspaceHash refuses silent overwrite, then upgrades on reload.
+    // 3. Owner case (DA-2): a legacy copy without importedWorkspaceHash, imported at 201 while
+    // disk moved on, refreshes from disk on its own with no banner, and the replaced copy is archived.
     const legacyWorkspace = structuredClone(importData.workspace);
     legacyWorkspace.version = '201';
     legacyWorkspace.sourceStamp = {
@@ -130,17 +132,21 @@ test('disk-authoritative workspace sync covers clean auto-reload, local-edit gua
       at: new Date().toISOString(),
     };
     await seedServerWorkspace(legacyWorkspace);
+    const legacyRefresh = page.waitForResponse(async response =>
+      new URL(response.url()).pathname === '/api/agent/workspace'
+        && response.request().method() === 'POST'
+        && response.status() === 200
+        && Boolean((await response.json().catch(() => null))?.replacedCopyArchive), { timeout: 30_000 });
     await page.reload();
     await page.locator('[data-sidebar-tab="config"]').click();
-    await expect(versionInput).toHaveValue('201');
-    await expect(page.getByTestId('disk-source-drift-banner')).toBeVisible({ timeout: 15_000 });
-    await expect(page.getByTestId('disk-source-drift-banner')).toContainText('Legacy snapshot');
-    await expect(page.getByTestId('manifest-reload-from-disk-btn')).toBeVisible();
-    await expect(versionInput).toHaveValue('201');
-
-    await page.getByTestId('manifest-reload-from-disk-btn').click();
+    const refreshBody = await (await legacyRefresh).json();
     await expect(versionInput).toHaveValue('340', { timeout: 15_000 });
     await expect(page.getByTestId('disk-source-drift-banner')).toHaveCount(0);
+    expect(typeof refreshBody.replacedCopyArchive?.file).toBe('string');
+    const archived = JSON.parse(fs.readFileSync(refreshBody.replacedCopyArchive.file, 'utf8'));
+    expect(archived.schema).toBe('forge.replaced-workspace-copy.v1');
+    expect(archived.workspace.version).toBe('201');
+    expect(archived.replacedStamp.hash).toBe('legacy_hash_before_sync');
     await expect.poll(async () => {
       const ws = await readServerWorkspace();
       return Boolean(ws?.sourceStamp?.importedWorkspaceHash);

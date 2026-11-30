@@ -7,9 +7,14 @@
  * Folder-backed workspaces freeze an imported JSON snapshot in the registry while
  * external editors, agents, git, or canonical deploys mutate files on disk.
  * Comparing live workspace substance against `sourceStamp.importedWorkspaceHash`
- * lets the Studio auto-sync clean folder-backed workspaces when disk changes,
- * while strictly refusing silent overwrite when local edits exist or the workspace
- * predates import-substance hashing (`legacy-stamp`).
+ * lets the Studio auto-sync folder-backed workspaces when disk changes.
+ *
+ * DA-2 (#140 follow-up, owner decisions 2026-11-29): disk is the truth for a mod
+ * imported from a folder. A copy that is behind disk and carries no evidence of
+ * Studio edits refreshes on its own, including copies that predate import-substance
+ * hashing (`legacy-stamp`): they cannot prove edits, and the replaced copy is kept
+ * as a recoverable archive. Only a copy with proven unsaved Studio edits
+ * (`local-edits`, a dirty canvas, queued syncs or a sync conflict) still asks.
  */
 
 import { sanitizeWorkspace, type ModWorkspace } from '../types';
@@ -74,6 +79,47 @@ export function classifyLocalEditState(ws: ModWorkspace): LocalEditState {
   const stamped = ws.sourceStamp?.importedWorkspaceHash;
   if (typeof stamped !== 'string' || !stamped.trim()) return 'legacy-stamp';
   return workspaceImportSubstanceHash(ws) === stamped ? 'clean' : 'local-edits';
+}
+
+/**
+ * Whether a copy in this edit state may be replaced from disk without asking.
+ * `legacy-stamp` copies cannot prove Studio edits; the replaced copy is archived.
+ */
+export function mayRefreshFromDiskWithoutAsking(state: LocalEditState | undefined | null): boolean {
+  return state === 'clean' || state === 'legacy-stamp';
+}
+
+function normalizedSourceDir(dir: unknown): string {
+  return typeof dir === 'string' ? dir.trim().replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase() : '';
+}
+
+/**
+ * True when a stamped folder-backed copy is behind its source folder: the folder's
+ * current fingerprint differs from the fingerprint recorded at import. Such a copy
+ * must never be mixed with disk files during validation.
+ */
+export function isStampBehindDisk(stampHash: string | undefined | null, currentDiskHash: string | undefined | null): boolean {
+  return typeof stampHash === 'string' && stampHash.length > 0
+    && typeof currentDiskHash === 'string' && currentDiskHash.length > 0
+    && stampHash !== currentDiskHash;
+}
+
+/**
+ * A workspace replacement that re-stamps the same source folder with a different
+ * fingerprint replaces a copy taken from an older disk state. That replaced copy is
+ * archived before the write so it stays recoverable.
+ */
+export function shouldArchiveReplacedCopy(
+  before: Pick<ModWorkspace, 'sourceStamp'> | null | undefined,
+  next: Pick<ModWorkspace, 'sourceStamp'> | null | undefined,
+): boolean {
+  const beforeStamp = before?.sourceStamp;
+  const nextStamp = next?.sourceStamp;
+  const beforeDir = normalizedSourceDir(beforeStamp?.dir);
+  if (!beforeDir || beforeDir !== normalizedSourceDir(nextStamp?.dir)) return false;
+  return typeof beforeStamp?.hash === 'string' && beforeStamp.hash.length > 0
+    && typeof nextStamp?.hash === 'string' && nextStamp.hash.length > 0
+    && beforeStamp.hash !== nextStamp.hash;
 }
 
 /**
@@ -151,8 +197,8 @@ export function decideDiskSyncAction(params: {
   const currentHash = sourceSync.currentHash;
   const canAutoReload = Boolean(
     sourceSync.canAutoSync === true
-    && sourceSync.localEditState === 'clean'
-    && clientEditState === 'clean'
+    && mayRefreshFromDiskWithoutAsking(sourceSync.localEditState)
+    && mayRefreshFromDiskWithoutAsking(clientEditState)
     && sourceSync.reimportTarget
     && !hasUnsavedLocalDirty
     && queuedSyncs === 0

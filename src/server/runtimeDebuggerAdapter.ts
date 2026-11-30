@@ -61,6 +61,7 @@ import { dataPath } from "../lib/dataDir";
 import { findCatDatArchives, parseCat, readEntryText, type CatEntry } from "../lib/x4CatDat";
 import { resolveXsdConfig } from "../lib/xsdParser";
 import { isSha256Fingerprint } from "../lib/x4UiGameVerification";
+import { isSourceFolderFingerprint } from "../lib/compileFidelity";
 import type { ModWorkspace } from "../types";
 import type { WorkspaceRecord } from "../lib/workspaceRegistry";
 
@@ -103,6 +104,8 @@ export interface RuntimeDebuggerDeployInfo {
   stagingPath?: string;
   deployedPath?: string;
   deployedFingerprint?: string;
+  /** DA-2 (#140): source-folder fingerprint of the shipped files (readiness compares it with disk). */
+  sourceFingerprint?: string;
 }
 
 export interface RuntimeInstalledExtensionInventory {
@@ -946,6 +949,7 @@ function reconstructDeploy(raw: RuntimeDebugIncident): PersistedDeployEnvelope |
   const deployedAt = typeof attrs.deployedAt === "string" ? attrs.deployedAt : "";
   const tokenHash = typeof attrs.tokenHash === "string" ? attrs.tokenHash : "";
   const deployedFingerprint = isSha256Fingerprint(attrs.deployedFingerprint) ? attrs.deployedFingerprint.toLowerCase() : undefined;
+  const sourceFingerprint = isSourceFolderFingerprint(attrs.sourceFingerprint) ? attrs.sourceFingerprint : undefined;
   if (!modId || !workspaceHash || !deployedAt || !/^[0-9a-f]{64}$/i.test(tokenHash)) return undefined;
   return {
     tokenHash,
@@ -962,6 +966,7 @@ function reconstructDeploy(raw: RuntimeDebugIncident): PersistedDeployEnvelope |
       ...(typeof attrs.stagingPath === "string" && attrs.stagingPath ? { stagingPath: boundedText(attrs.stagingPath, MAX_RESPONSE_PATH) } : {}),
       ...(typeof attrs.deployedPath === "string" && attrs.deployedPath ? { deployedPath: boundedText(attrs.deployedPath, MAX_RESPONSE_PATH) } : {}),
       ...(deployedFingerprint ? { deployedFingerprint } : {}),
+      ...(sourceFingerprint ? { sourceFingerprint } : {}),
     },
   };
 }
@@ -1421,11 +1426,12 @@ export class RuntimeDebuggerAdapter {
   }
 
   recordSuccessfulDeploy(workspaceId: string, infoInput: RuntimeDebuggerDeployInfo): RuntimeDebugSessionResult {
-    const { deployedFingerprint, ...rest } = infoInput;
+    const { deployedFingerprint, sourceFingerprint, ...rest } = infoInput;
     const info: RuntimeDebuggerDeployInfo = {
       ...rest,
       workspaceId,
       ...(isSha256Fingerprint(deployedFingerprint) ? { deployedFingerprint: deployedFingerprint.toLowerCase() } : {}),
+      ...(isSourceFolderFingerprint(sourceFingerprint) ? { sourceFingerprint } : {}),
     };
     const selected = this.selectLog();
     if (!selected) {
@@ -1481,6 +1487,7 @@ export class RuntimeDebuggerAdapter {
           stagingPath: info.stagingPath || null,
           deployedPath: info.deployedPath || null,
           ...(info.deployedFingerprint ? { deployedFingerprint: info.deployedFingerprint } : {}),
+          ...(info.sourceFingerprint ? { sourceFingerprint: info.sourceFingerprint } : {}),
           validationOutcome: info.validationOutcome || null,
           deployReceiptId: info.deployReceiptId || null,
         },

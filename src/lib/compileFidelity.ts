@@ -61,6 +61,11 @@ export function hashFolderFingerprint(entries: FingerprintEntryLike[]): string {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}:${lines.length}`;
 }
 
+/** True for a value shaped like {@link hashFolderFingerprint} output (`<16 hex>:<file count>`). */
+export function isSourceFolderFingerprint(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{16}:\d{1,7}$/i.test(value);
+}
+
 export interface SourceSyncVerdict {
   ok: boolean;
   reason: 'in_sync' | 'no_stamp' | 'source_missing' | 'source_changed' | 'override';

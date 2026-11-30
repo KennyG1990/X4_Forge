@@ -20,7 +20,7 @@ import { LEDGER_QUIET_ROUTES } from './agentHistory.js';
 import { FORGE_CAPABILITIES, type ForgeCapabilityDescriptorV1 } from './forgeCapabilities.js';
 
 export const ACTION_RECEIPT_COVERAGE_REVIEWED_MANIFEST_SHA256 =
-  '4e65194168a52aeda505ed996dc990dab997c2ad7e40c10120ee0e9bf2dba21a' as const;
+  'd62362d144cc3a2d2d5bf4c910df2ba5381f2d79dd466dd66a4dc7e6c0e48c69' as const;
 
 export const ACTION_RECEIPT_POLICY_BUNDLE_SCHEMA = 'forge.action-receipt-policy-bundle.v1' as const;
 

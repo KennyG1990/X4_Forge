@@ -3749,7 +3749,7 @@
     {
       "id": "filesystem-writer:server.ts",
       "kind": "filesystem-writer",
-      "owner": "writeWorkspaceFileGuarded, removeWorkspaceFileGuarded, executeFileRecoveryRestore, and fs/create | snapshot create/prune/delete/restore | copyRegularTree and synchronizeRegularTree | replaceValidatedDeployment and recovery | compileWorkspaceToFolder scratch cleanup | replaceReleaseDirectory | Nexus and Steam release handlers | embedded route/artifact/workspace API selftests | route-integration caller-key provider-dispatch marker",
+      "owner": "writeWorkspaceFileGuarded, removeWorkspaceFileGuarded, executeFileRecoveryRestore, and fs/create | snapshot create/prune/delete/restore | replaced workspace copy archive (archiveReplacedWorkspaceCopy, DA-2 #140; atomic, never pruned) | copyRegularTree and synchronizeRegularTree | replaceValidatedDeployment and recovery | compileWorkspaceToFolder scratch cleanup | replaceReleaseDirectory | Nexus and Steam release handlers | embedded route/artifact/workspace API selftests | route-integration caller-key provider-dispatch marker",
       "sourceRef": "config/durable-writers.json#/writers/0",
       "integrationBatch": "W3B1",
       "semanticClass": "durable-local-mutation",

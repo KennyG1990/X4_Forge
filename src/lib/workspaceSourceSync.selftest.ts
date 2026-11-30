@@ -10,9 +10,15 @@ import {
   classifyLocalEditState,
   decideDiskSyncAction,
   isContentVersionDrifted,
+  isStampBehindDisk,
+  mayRefreshFromDiskWithoutAsking,
+  shouldArchiveReplacedCopy,
   workspaceImportSubstanceHash,
   type WorkspaceSourceSyncStatus,
 } from './workspaceSourceSync';
+import { selectWorkspaceValidationFiles } from './workspaceValidationInputs';
+import { classifyPath, type ProjectFile } from './extensionProject';
+import { buildReadinessStages, type BuildReadinessInput } from './readiness';
 
 function makeBaseWorkspace(): ModWorkspace {
   const raw = sanitizeWorkspace({
@@ -112,16 +118,27 @@ export function runWorkspaceSourceSyncSelftest(): { passed: number; total: numbe
       },
     ],
     [
-      'legacy_stamp_refuses_auto_reload_and_prompts_banner',
+      // DA-2 (#140, owner decision): the reported case. A copy imported at content.xml 201
+      // before import fingerprints existed, with disk now at 360, refreshes without a banner.
+      'owner_case_legacy_201_copy_with_disk_360_refreshes_without_asking',
       () => {
         const ws = makeBaseWorkspace();
         const legacy: ModWorkspace = {
           ...ws,
-          sourceStamp: { dir: ws.sourceStamp!.dir, hash: ws.sourceStamp!.hash, at: ws.sourceStamp!.at },
+          version: '201',
+          sourceStamp: { dir: ws.sourceStamp!.dir, hash: 'fad0d9eea1f9dc9f:125', at: '2026-10-22T04:12:54.220Z' },
         };
         assert.equal(classifyLocalEditState(legacy), 'legacy-stamp');
-        const decision = decideDiskSyncAction({
-          sourceSync: makeDriftStatus({ localEditState: 'legacy-stamp', canAutoSync: false }),
+        assert.equal(mayRefreshFromDiskWithoutAsking('legacy-stamp'), true);
+        const status = makeDriftStatus({
+          stampedHash: 'fad0d9eea1f9dc9f:125',
+          currentHash: '38dedf0633f15558:800',
+          diskMeta: { id: 'test_mod', name: 'Test Mod', version: '360' },
+          localEditState: 'legacy-stamp',
+          canAutoSync: true,
+        });
+        const args = {
+          sourceSync: status,
           workspace: legacy,
           hasUnsavedLocalDirty: false,
           queuedSyncs: 0,
@@ -129,8 +146,86 @@ export function runWorkspaceSourceSyncSelftest(): { passed: number; total: numbe
           inFlightReload: false,
           dismissedDiskHash: null,
           lastFailedAutoReloadHash: null,
-        });
-        assert.equal(decision, 'prompt-banner');
+        };
+        assert.equal(decideDiskSyncAction(args), 'auto-reload');
+        // Unsaved canvas edits still ask, even on a legacy copy.
+        assert.equal(decideDiskSyncAction({ ...args, hasUnsavedLocalDirty: true }), 'prompt-banner');
+        // The replaced copy is archived because the same folder is re-stamped from newer disk.
+        const refreshed: ModWorkspace = {
+          ...legacy,
+          version: '360',
+          sourceStamp: { dir: ws.sourceStamp!.dir.toUpperCase(), hash: '38dedf0633f15558:800', at: '2026-11-30T03:10:56.018Z' },
+        };
+        assert.equal(shouldArchiveReplacedCopy(legacy, refreshed), true);
+        assert.equal(shouldArchiveReplacedCopy(refreshed, refreshed), false);
+        assert.equal(shouldArchiveReplacedCopy(legacy, { sourceStamp: { dir: 'D:\\Other', hash: 'x', at: '' } }), false);
+        assert.equal(shouldArchiveReplacedCopy({}, refreshed), false);
+      },
+    ],
+    [
+      'owner_case_validation_never_mixes_a_stale_copy_with_disk_files',
+      () => {
+        assert.equal(isStampBehindDisk('fad0d9eea1f9dc9f:125', '38dedf0633f15558:800'), true);
+        assert.equal(isStampBehindDisk('38dedf0633f15558:800', '38dedf0633f15558:800'), false);
+        assert.equal(isStampBehindDisk(undefined, '38dedf0633f15558:800'), false);
+        const staleCopy = {
+          'content.xml': '<content version="201"/>',
+          'md/ai_influence_chat.xml': '<mdscript name="old"/>',
+          'md/only_in_copy.xml': '<mdscript name="removed_on_disk"/>',
+        };
+        const disk: ProjectFile[] = [
+          ['content.xml', '<content version="360"/>'],
+          ['md/ai_influence_chat.xml', '<mdscript name="current"/>'],
+          ['md/aic_business.xml', '<mdscript name="new"/>'],
+        ].map(([path, content]) => ({ path, kind: classifyPath(path), content }));
+        const mixed = selectWorkspaceValidationFiles(staleCopy, disk, new Set());
+        assert.equal(mixed.byPath.get('md/ai_influence_chat.xml')?.content, '<mdscript name="old"/>', 'legacy rule prefers the canvas copy');
+        const diskOnly = selectWorkspaceValidationFiles(staleCopy, disk, new Set(), { diskAuthoritative: true });
+        assert.deepEqual([...diskOnly.byPath.keys()].sort(), ['content.xml', 'md/ai_influence_chat.xml', 'md/aic_business.xml']);
+        assert.equal(diskOnly.byPath.get('md/ai_influence_chat.xml')?.content, '<mdscript name="current"/>');
+        assert.equal(diskOnly.byPath.get('content.xml')?.content, '<content version="360"/>');
+        assert.equal(diskOnly.origins?.workspaceFiles, 0);
+        assert.equal(diskOnly.origins?.diskFiles, 3);
+        // An explicit unsaved editor buffer for a named path still wins for that path.
+        const withOverride = selectWorkspaceValidationFiles(
+          { ...staleCopy, 'md/aic_business.xml': '<mdscript name="editor"/>' }, disk,
+          new Set(['md/aic_business.xml']), { diskAuthoritative: true });
+        assert.equal(withOverride.byPath.get('md/aic_business.xml')?.content, '<mdscript name="editor"/>');
+        assert.equal(withOverride.byPath.get('md/ai_influence_chat.xml')?.content, '<mdscript name="current"/>');
+        assert.equal(withOverride.origins?.overrideFiles, 1);
+      },
+    ],
+    [
+      'owner_case_deploy_matching_disk_is_not_stale',
+      () => {
+        const input: BuildReadinessInput = {
+          workspaceName: 'x4 AiLive',
+          workspaceHash: 'e45e396a80fa0988',
+          graphDiagnostics: [],
+          packageDiagnostics: [],
+          diagnosticSource: 'project',
+          diskSourceHash: '38dedf0633f15558:800',
+          watcher: {
+            phase: 'ready',
+            sinceDeploy: { hasDeploy: true, changedSinceDeploy: false, summary: 'deployed' },
+            verdict: { state: 'loaded_clean', detail: 'loaded', errorCount: 0 },
+            lastDeploy: {
+              workspaceName: 'x4 AiLive',
+              workspaceHash: '3c0722319392aaca',
+              deployedAt: '2026-11-30T03:13:34.604Z',
+              deployedPath: 'X:/extensions/x4_ai_influence',
+              validationOutcome: 'incomplete-checks',
+              sourceFingerprint: '38dedf0633f15558:800',
+            },
+          },
+        };
+        const stages = buildReadinessStages(input);
+        const deployed = stages.find(stage => stage.id === 'deployed')!;
+        assert.notEqual(deployed.status, 'stale');
+        assert.equal(deployed.status, 'warning');
+        assert.equal(stages.find(stage => stage.id === 'seen')!.status, 'pass');
+        const afterDiskEdit = buildReadinessStages({ ...input, diskSourceHash: '1111111111111111:801' });
+        assert.equal(afterDiskEdit.find(stage => stage.id === 'deployed')!.status, 'stale');
       },
     ],
     [

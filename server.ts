@@ -127,6 +127,9 @@ import {
   classifyDiskFileCounts,
   classifyLocalEditState,
   isContentVersionDrifted,
+  isStampBehindDisk,
+  mayRefreshFromDiskWithoutAsking,
+  shouldArchiveReplacedCopy,
   workspaceImportSubstanceHash,
   type DiskContentMeta,
   type SourceReimportTarget,
@@ -200,7 +203,7 @@ import { verifyProjectCheckWorkerRuntime } from './src/server/projectCheckWorker
 import { applyProjectCheckCoverage, buildValidationEvidence, decodeValidationSourceText, MD_INITIAL_STATE_COVERAGE_CHECK, parseValidationProject, readContentManifestIdentity, sourceInventoryGaps, ValidationInputError, type SkippedValidationFile, type ValidationSourceLocation } from './src/lib/validationEvidence';
 import { runX4UiIntegrationSelftest } from "./src/server/x4UiIntegration.selftest";
 import { buildRemediationCapsules, runAgentLoopSelftest, runRepairLoop, type LoopDiagnostic } from "./src/lib/agentLoop";
-import { assessSourceSync, hashFolderFingerprint, runCompileFidelitySelftest } from "./src/lib/compileFidelity";
+import { assessSourceSync, hashFolderFingerprint, isSourceFolderFingerprint, runCompileFidelitySelftest } from "./src/lib/compileFidelity";
 import { workspaceContentHash, workspaceSnapshotHash, runWorkspaceIdentitySelftest } from "./src/lib/workspaceIdentity";
 import { buildWorkspaceConflictPreview, runWorkspaceConflictSelftest } from "./src/lib/workspaceConflict";
 import { DestructiveRecoveryStore, RECOVERY_MAX_WORKSPACE_BYTES, runDestructiveRecoverySelftest, type DeploymentRecoveryRecord, type FileRecoveryRecord } from "./src/lib/destructiveRecovery";
@@ -2439,6 +2442,11 @@ type LastDeployInfo = {
   deployedPath?: string;
   /** Exact SHA-256 fingerprint of the deployed regular file tree when game bytes were written. */
   deployedFingerprint?: string;
+  /**
+   * DA-2 (#140): source-folder fingerprint (same family as sourceSync.currentHash) of the
+   * files this deploy shipped, so readiness compares the deploy against disk, not the canvas.
+   */
+  sourceFingerprint?: string;
 };
 
 let lastDeployInfo: LastDeployInfo | null = null;
@@ -2446,10 +2454,11 @@ const lastDeployByWorkspaceId = new Map<string, LastDeployInfo>();
 const gameLogDeployBoundaries = new WeakMap<LastDeployInfo, GameLogDeployBoundary>();
 
 function normalizeLastDeployInfo(info: LastDeployInfo): LastDeployInfo {
-  const { deployedFingerprint, ...rest } = info;
+  const { deployedFingerprint, sourceFingerprint, ...rest } = info;
   return {
     ...rest,
     ...(isSha256Fingerprint(deployedFingerprint) ? { deployedFingerprint: deployedFingerprint.toLowerCase() } : {}),
+    ...(isSourceFolderFingerprint(sourceFingerprint) ? { sourceFingerprint } : {}),
   };
 }
 
@@ -2471,6 +2480,7 @@ function recordSuccessfulDeploy(req: express.Request, info: LastDeployInfo): Las
       ...(normalizedInfo.stagingPath ? { stagingPath: normalizedInfo.stagingPath } : {}),
       ...(normalizedInfo.deployedPath ? { deployedPath: normalizedInfo.deployedPath } : {}),
       ...(normalizedInfo.deployedFingerprint ? { deployedFingerprint: normalizedInfo.deployedFingerprint } : {}),
+      ...(normalizedInfo.sourceFingerprint ? { sourceFingerprint: normalizedInfo.sourceFingerprint } : {}),
       validationOutcome: normalizedInfo.validationOutcome,
       deployReceiptId: normalizedInfo.deployReceiptId,
     };
@@ -7588,7 +7598,7 @@ app.get("/api/agent/status", async (req, res) => {
               }
             }
           } catch { /* leave diskMeta null if unreadable */ }
-          const canAutoSync = localEditState === 'clean' && Boolean(reimportTarget);
+          const canAutoSync = mayRefreshFromDiskWithoutAsking(localEditState) && Boolean(reimportTarget);
           const versionDrifted = isContentVersionDrifted(diskMeta?.version, ws?.version);
           const targetPayload = reimportTarget ?? { root: 'workspace', path: path.basename(sourceDir) };
           sourceSync = current === stampedHash
@@ -9527,13 +9537,21 @@ function runFullWorkspaceValidation(
   let diskFiles: ExtensionProject['files'] = [];
   const sourceDir = typeof (ws as any)?.sourceStamp?.dir === 'string' ? (ws as any).sourceStamp.dir : '';
   let diskSource: WorkspaceValidationInputs['diskSource'] = sourceDir ? 'unavailable' : 'unlinked';
+  let staleCopy = false;
   if (sourceDir && fs.existsSync(sourceDir)) {
     const diskLoad = loadProjectFromDisk(sourceDir, modId);
     diskSkipped = diskLoad.skipped;
     diskFiles = diskLoad.project.files;
     diskSource = diskSkipped.some(file => file.path === '.') ? 'unavailable' : 'read';
+    // DA-2 (#140): a copy stamped from an older disk state is never mixed with the
+    // current disk files. Validate what is on disk, exactly as a path deploy does.
+    if (diskSource === 'read') {
+      try {
+        staleCopy = isStampBehindDisk((ws as any)?.sourceStamp?.hash, hashFolderFingerprint(fingerprintModFolder(sourceDir)));
+      } catch { staleCopy = false; }
+    }
   }
-  const { byPath: projectFiles, origins } = selectWorkspaceValidationFiles(files, diskFiles, overridePaths);
+  const { byPath: projectFiles, origins } = selectWorkspaceValidationFiles(files, diskFiles, overridePaths, { diskAuthoritative: staleCopy });
   const bindSource = overridePaths
     ? bindDiagnosticSourceFiles(diagnosticSourceFolder(resolveXsdConfig().modWorkspacePath, sourceDir), projectFiles, diskFiles, ws)
     : undefined;
@@ -9573,7 +9591,8 @@ function runFullWorkspaceValidation(
       sourceNavigation: gap.line !== undefined && gap.column !== undefined
         ? bindSource?.({ ...gap, code: gap.check }) : undefined,
     })),
-    ...runModDoctor(ws, files, modId, { canonicalAiScripts: references?.aiScripts }).map((finding): ServerDiagnostic => ({
+    // The doctor and patch checks read the canvas model; a copy behind disk is not the mod.
+    ...(staleCopy ? [] : runModDoctor(ws, files, modId, { canonicalAiScripts: references?.aiScripts })).map((finding): ServerDiagnostic => ({
       severity: finding.severity,
       category: finding.category || "egosoft",
       code: finding.code || "doctor.finding",
@@ -9586,7 +9605,7 @@ function runFullWorkspaceValidation(
       message: finding.message,
       sourceRef: finding.sourceRef,
     })),
-    ...runPatchDiagnostics(ws),
+    ...(staleCopy ? [] : runPatchDiagnostics(ws)),
     ...flattenProjectValidation(validation).map((finding): ServerDiagnostic => {
       const humanSourceLabel = formatHumanDiagnosticSourceRef(finding.sourceRef);
       return {
@@ -9619,7 +9638,7 @@ function runFullWorkspaceValidation(
     return true;
   });
   const inputs: WorkspaceValidationInputs | undefined = origins && {
-    ...origins, diskSource, skippedDiskFiles: diskSkipped.length,
+    ...origins, basis: staleCopy ? 'disk' : 'workspace', diskSource, skippedDiskFiles: diskSkipped.length,
     sourceHash: validation.evidence?.sourceHash,
     sourceHashScope: validation.evidence?.hashScope,
   };
@@ -10078,6 +10097,37 @@ type ExecuteWorkspaceReceiptMutationOptions = {
   transformSuccessBody?: (body: Record<string, unknown>) => Record<string, unknown>;
 };
 
+type ReplacedCopyArchive = { file: string; bytes: number };
+
+/**
+ * DA-2 (#140): when a workspace replacement re-stamps the same source folder from a
+ * newer disk state, the replaced copy is written to <data>/replaced-workspaces/<id>/
+ * before the write so it stays recoverable. Nothing here deletes archives: there is
+ * no retention policy, and removing one is the owner's explicit choice.
+ */
+function archiveReplacedWorkspaceCopy(workspaceId: string, before: ModWorkspace, next: ModWorkspace): ReplacedCopyArchive {
+  const safeId = String(workspaceId || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 96) || 'workspace';
+  const dir = dataPath('replaced-workspaces', safeId);
+  fs.mkdirSync(dir, { recursive: true });
+  const savedAt = new Date().toISOString();
+  const file = path.join(dir, `replaced_${savedAt.replace(/[:.]/g, '-')}_${crypto.randomBytes(3).toString('hex')}.json`);
+  const stamp = (ws: ModWorkspace) => ws.sourceStamp
+    ? { dir: ws.sourceStamp.dir, hash: ws.sourceStamp.hash, at: ws.sourceStamp.at }
+    : undefined;
+  const serialized = `${JSON.stringify({
+    schema: 'forge.replaced-workspace-copy.v1',
+    savedAt,
+    workspaceId,
+    reason: 'disk-refresh',
+    replacedStamp: stamp(before),
+    newStamp: stamp(next),
+    workspace: before,
+  })}
+`;
+  atomicWriteFile(file, serialized);
+  return { file, bytes: Buffer.byteLength(serialized, 'utf8') };
+}
+
 /** W3B1a adapter for the two addressed workspace mutation routes only. */
 async function executeWorkspaceReceiptMutation(
   req: express.Request,
@@ -10378,6 +10428,25 @@ async function executeWorkspaceReceiptMutation(
           return { ok: false, changed: false };
         }
         const samePreparedTarget = target.record === preparedRecord;
+        let replacedCopyArchive: ReplacedCopyArchive | undefined;
+        if (options.dryRun !== true && isDifferent && shouldArchiveReplacedCopy(beforeWorkspace, nextWorkspace)) {
+          try {
+            replacedCopyArchive = archiveReplacedWorkspaceCopy(preparedRecord.workspaceId, beforeWorkspace, nextWorkspace);
+          } catch (error) {
+            // Fail closed: the replaced copy must stay recoverable before it is overwritten.
+            abandonedRecovery(receiptRecoveryRequired ? receipt.id : undefined);
+            mutationResult = {
+              status: 507,
+              changed: false,
+              body: {
+                success: false,
+                code: 'REPLACED_COPY_ARCHIVE_FAILED',
+                error: `The previous workspace copy could not be archived, so it was not replaced: ${error instanceof Error ? error.message : String(error)}`,
+              },
+            };
+            return { ok: false, changed: false };
+          }
+        }
         // The adapter already computed the complete sanitized target above. Reuse it as a
         // full replacement so sanitizeWorkspace cannot generate a second set of defaults
         // (ids/timestamps) during the domain write, especially for merge payloads.
@@ -10399,7 +10468,9 @@ async function executeWorkspaceReceiptMutation(
             receiptExpectedCurrentSnapshotHash: nextSnapshotHead,
           } : {}),
         });
-        mutationResult = domain;
+        mutationResult = replacedCopyArchive && domain.status < 400 && domain.body?.success !== false
+          ? { ...domain, body: { ...(domain.body || {}), replacedCopyArchive } }
+          : domain;
         if (domain.status >= 400 || domain.body?.success === false) {
           if (domain.changed !== true) abandonedRecovery(receiptRecoveryRequired ? receipt.id : undefined);
           return { ok: false, changed: false };
@@ -24647,6 +24718,7 @@ async function deployVerifyHandler(req: express.Request, res: express.Response, 
         stagingPath: stagingPath || undefined,
         deployedPath: deployedPath || undefined,
         ...(deployedFingerprint ? { deployedFingerprint } : {}),
+        ...(typeof (ws as any)?.sourceStamp?.hash === 'string' ? { sourceFingerprint: (ws as any).sourceStamp.hash } : {}),
       });
     }
     const baselinePromotion = ok && decision.validationClean

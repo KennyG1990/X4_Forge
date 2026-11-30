@@ -75,6 +75,7 @@ import { toContentVersion, toSafeModId } from './lib/modCompiler';
 import {
   classifyLocalEditState,
   decideDiskSyncAction,
+  mayRefreshFromDiskWithoutAsking,
   type SourceReimportTarget,
   type WorkspaceSourceSyncStatus,
 } from './lib/workspaceSourceSync';
@@ -82,7 +83,6 @@ import {
   EXPERIENCE_MODE_KEY,
   beginnerEditorForWorkspace,
   parseExperienceMode,
-  type BeginnerStep,
   type ExperienceMode,
   type WorkspaceView,
 } from './lib/experienceMode';
@@ -90,6 +90,7 @@ import {
   buildReadinessStages,
   EXPERIENCE_CONFIRMATIONS_KEY,
   parseExperienceConfirmations,
+  readinessConfirmationIdentity,
   type ExperienceConfirmation,
   type ReadinessOwner,
   type ReadinessStageId,
@@ -448,7 +449,6 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
   const releasePreferencesSaveChainRef = useRef<Promise<void>>(Promise.resolve());
   const releasePreferencesTouchedRef = useRef(false);
   const [experienceMode, setExperienceMode] = useState<ExperienceMode>(() => parseExperienceMode(localStorage.getItem(EXPERIENCE_MODE_KEY)));
-  const [beginnerStep, setBeginnerStep] = useState<BeginnerStep>('idea');
   // B57s4: evidence deep links — ?panel=<sidebar tab> lands directly on that panel, so
   // agent walkthroughs, PROOF.md, and IDE surfaces can link straight to evidence. Unknown
   // values fall through to the default (never a crash path).
@@ -697,6 +697,8 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
   });
 
   const effectiveDiagnostics = diagnostics;
+  // DA-2 (#140): a folder-backed mod's Deploy / In game evidence is compared with disk.
+  const readinessDiskSourceHash = sourceSync?.known && sourceSync.currentHash ? sourceSync.currentHash : undefined;
   const readinessStages = React.useMemo(() => buildReadinessStages({
     workspaceName: workspace.name,
     workspaceHash: readinessWorkspaceHash,
@@ -706,8 +708,9 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
     watcher: readinessWatcher,
     confirmation: experienceConfirmations[workspace.name] || null,
     differentDiskFileCount: currentDiagnosticInput?.inputs?.differentDiskFileCount,
-    diskSourceDrifted: Boolean(sourceSync?.known && sourceSync.inSync === false),
-  }), [workspace.name, readinessWorkspaceHash, graphDiagnostics, effectiveDiagnostics, diagnosticSource, readinessWatcher, experienceConfirmations, currentDiagnosticInput?.inputs?.differentDiskFileCount, sourceSync]);
+    diskSourceDrifted: Boolean(sourceSync?.known && sourceSync.inSync === false && currentDiagnosticInput?.inputs?.basis !== 'disk'),
+    diskSourceHash: readinessDiskSourceHash,
+  }), [workspace.name, readinessWorkspaceHash, graphDiagnostics, effectiveDiagnostics, diagnosticSource, readinessWatcher, experienceConfirmations, currentDiagnosticInput?.inputs?.differentDiskFileCount, currentDiagnosticInput?.inputs?.basis, sourceSync, readinessDiskSourceHash]);
 
   const x4UiVerification = React.useMemo<X4UiGameVerificationDecision>(() => {
     const statusFor = (id: ReadinessStageId) => readinessStages.find(stage => stage.id === id)?.status || 'pending';
@@ -726,18 +729,8 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
     });
   }, [experienceConfirmations, readinessStages, readinessWatcher.lastDeploy, readinessWorkspaceHash, workspace.name, x4UiVerificationSnapshot]);
 
-  const navigateReadiness = React.useCallback((owner: ReadinessOwner, stage: ReadinessStageId) => {
-    if (experienceMode === 'beginner') {
-      if (stage === 'graph' || stage === 'package') {
-        setBeginnerStep('validate');
-        if (stage === 'graph') setWorkspaceView('blueprint');
-      } else if (stage === 'deployed') {
-        setBeginnerStep('deploy');
-      } else {
-        setBeginnerStep('confirm');
-      }
-      return;
-    }
+  // DA-2 (#140): the readiness ladder is Expert-only, so navigation always targets Expert tools.
+  const navigateReadiness = React.useCallback((owner: ReadinessOwner, _stage: ReadinessStageId) => {
     if (owner === 'canvas') {
       setWorkspaceView('blueprint');
       openSidebarTab('script');
@@ -749,14 +742,16 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
       return;
     }
     openSidebarTab('playtest');
-  }, [experienceMode, openSidebarTab]);
+  }, [openSidebarTab]);
 
   const confirmCurrentExperience = React.useCallback(() => {
     const deploy = readinessWatcher.lastDeploy;
-    if (!deploy?.deployedAt || !deploy.deployedPath || deploy.workspaceHash !== readinessWorkspaceHash) return;
+    const identity = readinessConfirmationIdentity(readinessWorkspaceHash, readinessDiskSourceHash, deploy);
+    const deployMatches = identity !== readinessWorkspaceHash || deploy?.workspaceHash === readinessWorkspaceHash;
+    if (!deploy?.deployedAt || !deploy.deployedPath || !deployMatches) return;
     const confirmation: ExperienceConfirmation = {
       workspaceName: workspace.name,
-      workspaceHash: readinessWorkspaceHash,
+      workspaceHash: identity,
       deployedAt: deploy.deployedAt,
       confirmedAt: new Date().toISOString(),
     };
@@ -770,7 +765,7 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
       try { localStorage.setItem(EXPERIENCE_CONFIRMATIONS_KEY, JSON.stringify(next)); } catch { /* optional evidence preference */ }
       return next;
     });
-  }, [readinessWatcher.lastDeploy, readinessWorkspaceHash, workspace.name]);
+  }, [readinessWatcher.lastDeploy, readinessWorkspaceHash, readinessDiskSourceHash, workspace.name]);
 
   const confirmCurrentX4UiExperience = React.useCallback(() => {
     const deploy = readinessWatcher.lastDeploy;
@@ -818,24 +813,22 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
     try { localStorage.setItem(EXPERIENCE_MODE_KEY, experienceMode); } catch { /* optional UI preference */ }
   }, [experienceMode]);
 
-  const beginnerSelectionKind = React.useCallback((): 'node' | 'widget' | null => {
-    if (workspaceView === 'ui-designer' && selectedWidget) return 'widget';
-    if (selectedNode) return 'node';
-    return selectedWidget ? 'widget' : null;
-  }, [workspaceView, selectedNode, selectedWidget]);
-
   const changeExperienceMode = React.useCallback((mode: ExperienceMode) => {
     setExperienceMode(mode);
-    if (mode === 'beginner') {
-      setWorkspaceView(beginnerStep === 'idea' ? 'blueprint' : beginnerEditorForWorkspace(workspace, beginnerSelectionKind()));
-    }
-  }, [beginnerStep, workspace, beginnerSelectionKind]);
+  }, []);
 
-  const changeBeginnerStep = React.useCallback((step: BeginnerStep) => {
-    setBeginnerStep(step);
-    if (step === 'idea') setWorkspaceView('blueprint');
-    if (step === 'customize') setWorkspaceView(beginnerEditorForWorkspace(workspace, beginnerSelectionKind()));
-  }, [workspace, beginnerSelectionKind]);
+  // DA-2 (#140): Beginner's single next action hands detail work to Expert mode.
+  const openExpertFromBeginner = React.useCallback((target: 'diagnostics' | 'playtest' | 'editor') => {
+    setExperienceMode('expert');
+    if (target === 'diagnostics') {
+      setDiagnosticsScope('package');
+      openSidebarTab('diagnostics');
+    } else if (target === 'playtest') {
+      openSidebarTab('playtest');
+    } else {
+      setWorkspaceView(beginnerEditorForWorkspace(workspace));
+    }
+  }, [openSidebarTab, workspace]);
 
   // Selection hygiene: undo/redo (or any workspace replacement) can remove the
   // entity a panel has selected; clear dangling selections so inspectors and
@@ -2371,7 +2364,7 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
           || queuedWorkspaceSyncsRef.current > 0
           || syncConflictRef.current
           || workspaceRevisionRef.current !== startRevision
-          || classifyLocalEditState(workspaceRef.current) !== 'clean'
+          || !mayRefreshFromDiskWithoutAsking(classifyLocalEditState(workspaceRef.current))
         ) {
           failAuto();
           return false;
@@ -2445,10 +2438,11 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
         };
       });
       const verLabel = normalized.version ? `content.xml v${toContentVersion(normalized.version)}` : 'disk';
+      const archived = typeof commitData.replacedCopyArchive?.file === 'string';
       toast(
         mode === 'auto'
-          ? `Synced "${normalized.name || 'Mod'}" from disk (${verLabel}).`
-          : `Reloaded "${normalized.name || 'Mod'}" from disk. Undo restores your previous canvas.`,
+          ? `Synced "${normalized.name || 'Mod'}" from disk (${verLabel}).${archived ? ' The previous Studio copy was archived.' : ''}`
+          : `Loaded "${normalized.name || 'Mod'}" from disk.${archived ? ' The previous Studio copy was archived;' : ''} Undo restores it.`,
         'success',
       );
       return true;
@@ -2994,7 +2988,7 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
       onNavigate={navigateReadiness}
       onConfirmExperience={confirmCurrentExperience}
       popoverDirection={experienceMode === 'expert' && layoutPreferences.workspaceDock === 'bottom' ? 'up' : 'down'}
-      showLabels={experienceMode === 'beginner'}
+      showLabels={false}
       trailing={experienceModeSwitch}
     />
   );
@@ -3166,7 +3160,7 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
             </button>
           )}
 
-          {experienceMode === 'beginner' && readinessCluster}
+          {experienceMode === 'beginner' && experienceModeSwitch}
 
           <StudioActionsMenu
             expert={experienceMode === 'expert'}
@@ -3403,28 +3397,10 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
             }
           }}
         />
-        ) : (
-          <BeginnerWorkspace
-            width={leftSidebarWidth}
-            step={beginnerStep}
-            onStepChange={changeBeginnerStep}
-            workspace={workspace}
-            setWorkspace={setWorkspace}
-            selectedNode={workspaceView === 'ui-designer' ? null : selectedNode}
-            setSelectedNode={setSelectedNode}
-            selectedWidget={workspaceView === 'ui-designer' ? selectedWidget : null}
-            setSelectedWidget={setSelectedWidget}
-            saveCheckpoint={saveCheckpoint}
-            readinessStages={readinessStages}
-            compileStatus={compileStatus}
-            compileMessage={compileMessage}
-            onDeploy={handleCompileModProject}
-            onConfirmExperience={confirmCurrentExperience}
-          />
-        )}
+        ) : null}
 
         {/* Left Resizer Handle */}
-        {(experienceMode !== 'expert' || !layoutPreferences.sidePanelCollapsed) && <div
+        {experienceMode === 'expert' && !layoutPreferences.sidePanelCollapsed && <div
           data-testid="side-panel-resizer"
           className={`${layoutPreferences.toolDock === 'right' && experienceMode === 'expert' ? 'order-1' : 'order-0'} w-1 cursor-col-resize hover:bg-cyan-500/50 hover:w-1.5 transition-all bg-white/5 h-full relative z-40 select-none shrink-0 ${
             isResizingLeft ? 'bg-cyan-500 w-1.5' : ''
@@ -3443,20 +3419,22 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
               className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-[#17130d] px-3 py-1.5 text-[11px] text-amber-100 shrink-0"
             >
               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className="font-semibold text-amber-200">Disk source changed externally</span>
+                <span className="font-semibold text-amber-200">
+                  {!sourceSync.reimportTarget
+                    ? 'The mod folder on disk is unavailable'
+                    : 'The mod changed on disk while the Studio has unsaved edits'}
+                </span>
                 {sourceSync.versionDrifted && sourceSync.diskMeta?.version && (
                   <span className="font-mono text-amber-300/90">
-                    content.xml {sourceSync.diskMeta.version} on disk vs {workspace.version || '1.0.0'} in workspace
+                    content.xml {sourceSync.diskMeta.version} on disk vs {workspace.version || '1.0.0'} in the Studio
                   </span>
                 )}
                 <span className="rounded border border-amber-400/30 bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-amber-200">
                   {!sourceSync.reimportTarget
                     ? 'Source folder unavailable'
                     : sourceSync.localEditState === 'local-edits'
-                      ? 'Local edits present'
-                      : sourceSync.localEditState === 'legacy-stamp'
-                        ? 'Legacy snapshot — reload once to enable live sync'
-                        : 'Pending reload'}
+                      ? 'Unsaved Studio edits'
+                      : 'Automatic refresh paused'}
                 </span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -3473,7 +3451,7 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
                     className="inline-flex items-center gap-1 rounded border border-amber-400/45 bg-amber-500/20 px-2 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30 cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3 w-3 ${diskSyncBusy ? 'animate-spin' : ''}`} />
-                    {diskSyncBusy ? 'Reloading…' : 'Reload from disk'}
+                    {diskSyncBusy ? 'Loading…' : 'Load disk version (Studio copy is archived)'}
                   </button>
                 )}
                 <button
@@ -3484,13 +3462,25 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
                   className="inline-flex items-center gap-1 rounded border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-slate-300 hover:text-white cursor-pointer disabled:opacity-50"
                 >
                   <X className="h-3 w-3" />
-                  Keep local draft
+                  Not now: keep my unsaved Studio edits
                 </button>
               </div>
             </div>
           )}
           
-          {workspaceView === 'blueprint' ? (
+          {experienceMode === 'beginner' ? (
+            <BeginnerWorkspace
+              workspace={workspace}
+              readinessStages={readinessStages}
+              deploy={readinessWatcher.lastDeploy}
+              diskVersion={sourceSync?.diskMeta?.version}
+              compileStatus={compileStatus}
+              compileMessage={compileMessage}
+              onDeploy={handleCompileModProject}
+              onConfirmExperience={confirmCurrentExperience}
+              onOpenExpert={openExpertFromBeginner}
+            />
+          ) : workspaceView === 'blueprint' ? (
             <Canvas
               workspace={workspace}
               setWorkspace={setWorkspace}

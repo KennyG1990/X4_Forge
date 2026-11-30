@@ -77,7 +77,6 @@ test('wizard and Playtest distinguish actual test-mod deployment outcomes',async
   await page.goto('/');
   await page.waitForFunction(()=>Boolean(window.AgentRuntime?.getCurrentWorkspace()));
   const dismiss=page.getByTestId('health-card-dismiss');if(await dismiss.isVisible())await dismiss.click();
-  await page.getByTestId('beginner-step-deploy').click();
   await page.getByTestId('beginner-open-deploy').click();
   await expect(page.getByText('Compile & Deploy Wizard',{exact:true})).toBeVisible();
   const card=page.getByTestId('wizard-preflight-card');
@@ -541,7 +540,6 @@ test('deploy wizard optional reloadGame selector forwards mode/marker and render
   await page.waitForFunction(() => Boolean(window.AgentRuntime?.getCurrentWorkspace()));
   const dismiss = page.getByTestId('health-card-dismiss');
   if (await dismiss.isVisible()) await dismiss.click();
-  await page.getByTestId('beginner-step-deploy').click();
   await page.getByTestId('beginner-open-deploy').click();
   await expect(page.getByTestId('wizard-reload-game-section')).toBeVisible();
   await expect(page.getByTestId('deploy-reload-none')).toHaveAttribute('aria-pressed', 'true');

@@ -33,10 +33,24 @@ async function bootBeginner(page: Page, corruptPreference = false) {
   if (await healthCard.isVisible()) await page.getByTestId('health-card-dismiss').click();
 }
 
-test('Beginner exposes five tasks, preserves workspace and selection, and Expert restores the full studio', async ({ page }) => {
+// DA-2 (#140, owner decision): Beginner is one status line plus one next action; the graph,
+// warnings and readiness pills appear only in Expert mode.
+test('Beginner shows one status line and one next action; graph, warnings and pills stay in Expert', async ({ page }) => {
   await bootBeginner(page);
 
-  await expect(page.locator('[data-testid^="beginner-step-"]')).toHaveCount(5);
+  const line = page.getByTestId('beginner-status-line');
+  await expect(line).toBeVisible();
+  await expect(line.locator('[data-testid^="beginner-status-"]')).toHaveCount(3);
+  await expect(page.getByTestId('beginner-status-validated')).toHaveAttribute('data-state', 'done');
+  await expect(page.getByTestId('beginner-status-deployed')).toContainText('Not deployed');
+  await expect(page.getByTestId('beginner-status-seen')).toContainText('Not seen in game yet');
+  await expect(page.getByTestId('beginner-next-action')).toHaveAttribute('data-action', 'deploy');
+  await expect(page.getByTestId('beginner-next-action').getByRole('button')).toHaveCount(1);
+
+  // Expert-only surfaces are absent.
+  await expect(page.locator('[data-testid^="readiness-stage-"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid^="canvas-node-"]')).toHaveCount(0);
+  await expect(page.locator('[data-testid^="beginner-step-"]')).toHaveCount(0);
   await expect(page.locator('#view_selection_modes')).toHaveCount(0);
   await expect(page.locator('#side_panel')).toHaveCount(0);
   await expect(page.getByTestId('native-project-files')).toHaveCount(0);
@@ -50,34 +64,22 @@ test('Beginner exposes five tasks, preserves workspace and selection, and Expert
   await studioActions.press('Escape');
   await expect(page.getByTestId('mode-beginner')).toHaveAttribute('aria-pressed', 'true');
 
-  await page.getByTestId('readiness-stage-package').click();
-  await expect(page.getByTestId('beginner-panel-validate')).toBeVisible();
-  await page.getByTestId('readiness-stage-deployed').click();
-  await expect(page.getByTestId('beginner-panel-deploy')).toBeVisible();
-  await page.getByTestId('readiness-stage-seen').click();
-  await expect(page.getByTestId('beginner-panel-confirm')).toBeVisible();
-
   const initialHash = await liveWorkspaceHash(page);
-  const firstNodeId = await page.evaluate(() => (window as E2EWindow).AgentRuntime!.getCurrentWorkspace().nodes[0].id);
-  await page.getByTestId(`canvas-node-${firstNodeId}`).click();
-  await page.getByTestId('beginner-step-customize').click();
-  await expect(page.getByText('PROPERTIES INSPECTOR', { exact: true })).toBeVisible();
-  await expect(page.getByText('AI Copilot Cue Editor', { exact: true })).toHaveCount(0);
-
   await page.getByTestId('mode-expert').click();
   await expect(page.locator('#view_selection_modes')).toBeVisible();
   await expect(page.locator('#side_panel')).toBeVisible();
   await expect(page.getByTestId('native-project-files')).toBeVisible();
+  await expect(page.locator('[data-testid^="readiness-stage-"]').first()).toBeVisible();
   await expect(page.locator('#antigravity_ide_container')).toHaveCount(0);
   expect(await liveWorkspaceHash(page)).toBe(initialHash);
 
   await page.getByTestId('mode-beginner').click();
-  await expect(page.getByText('PROPERTIES INSPECTOR', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('beginner-status-line')).toBeVisible();
   await expect(page.getByTestId('native-project-files')).toHaveCount(0);
   expect(await liveWorkspaceHash(page)).toBe(initialHash);
 });
 
-test('corrupt preference falls back safely and blocking evidence cannot become green', async ({ page }) => {
+test('corrupt preference falls back safely and a blocking error becomes the one next action', async ({ page }) => {
   await seedServerWorkspace(workspace);
   await page.addInitScript(() => {
     localStorage.removeItem('x4_mod_studio_workspace');
@@ -89,14 +91,16 @@ test('corrupt preference falls back safely and blocking evidence cannot become g
   await expect(page.getByTestId('beginner-workspace')).toBeVisible();
   await page.waitForFunction((name: string) => (window as E2EWindow).AgentRuntime?.getCurrentWorkspace().name === name, workspace.name);
 
-  await page.getByTestId('beginner-step-validate').click();
-  await expect(page.getByTestId('beginner-evidence-package')).toHaveAttribute('data-status', 'fail');
-  await page.getByTestId('beginner-step-deploy').click();
-  await expect(page.getByTestId('beginner-deploy-blocker')).toBeVisible();
-  await expect(page.getByTestId('beginner-open-deploy')).toBeDisabled();
-  await page.getByTestId('beginner-step-confirm').click();
-  await expect(page.getByTestId('beginner-evidence-seen')).toHaveAttribute('data-status', 'unavailable');
+  await expect(page.getByTestId('beginner-status-validated')).toHaveAttribute('data-state', 'problem');
+  await expect(page.getByTestId('beginner-next-action')).toHaveAttribute('data-action', 'show-problems');
+  await expect(page.getByTestId('beginner-open-deploy')).toHaveCount(0);
   await expect(page.getByTestId('beginner-confirm-experience')).toHaveCount(0);
+  await expect(page.getByTestId('beginner-status-seen')).not.toHaveAttribute('data-state', 'done');
+
+  // The next action hands the detail to Expert mode instead of showing warnings in Beginner.
+  await page.getByTestId('beginner-next-action-button').click();
+  await expect(page.getByTestId('mode-expert')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#side_panel')).toBeVisible();
 });
 
 test('Beginner deploy action opens the existing guarded wizard without deploying', async ({ page }) => {
@@ -105,7 +109,6 @@ test('Beginner deploy action opens the existing guarded wizard without deploying
   await page.route('**/api/agent/deploy-verify', route => { deployCalls += 1; return route.fulfill({ status: 500, body: '{}' }); });
   await bootBeginner(page);
 
-  await page.getByTestId('beginner-step-deploy').click();
   await page.getByTestId('beginner-open-deploy').click();
   await expect(page.getByText('Compile & Deploy Wizard', { exact: true })).toBeVisible();
   expect(deployCalls).toBe(0);

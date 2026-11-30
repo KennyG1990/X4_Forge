@@ -17,6 +17,8 @@ export interface DeployEvidence {
   stagingPath?: string;
   /** Optional exact fingerprint of the deployed regular file tree. */
   deployedFingerprint?: string;
+  /** DA-2 (#140): source-folder fingerprint of the shipped files (compared with disk). */
+  sourceFingerprint?: string;
 }
 
 export interface ReadinessWatcherEvidence {
@@ -56,6 +58,11 @@ export interface BuildReadinessInput {
   confirmation?: ExperienceConfirmation | null;
   differentDiskFileCount?: number;
   diskSourceDrifted?: boolean;
+  /**
+   * DA-2 (#140): current source-folder fingerprint of a folder-backed mod. When both this
+   * and the deploy's sourceFingerprint exist, Deploy and In game compare against disk.
+   */
+  diskSourceHash?: string;
 }
 
 export const EXPERIENCE_CONFIRMATIONS_KEY = 'x4_forge_experience_confirmations';
@@ -91,6 +98,20 @@ export function parseExperienceConfirmations(raw: string | null | undefined): Re
   } catch {
     return {};
   }
+}
+
+/**
+ * Identity an experience confirmation binds to: the disk fingerprint when the deploy is
+ * proven against disk (DA-2, #140), otherwise the canvas workspace hash.
+ */
+export function readinessConfirmationIdentity(
+  workspaceHash: string,
+  diskSourceHash: string | undefined,
+  deploy: DeployEvidence | null | undefined,
+): string {
+  return deploy?.sourceFingerprint && diskSourceHash && deploy.sourceFingerprint === diskSourceHash
+    ? `disk:${diskSourceHash}`
+    : workspaceHash;
 }
 
 const countSeverity = (items: PackageDiagnostic[], severity: PackageDiagnostic['severity']) =>
@@ -165,9 +186,12 @@ export function buildReadinessStages(input: BuildReadinessInput): ReadinessStage
     deployed = { id: 'deployed', label: 'Deployed', shortLabel: 'Deploy', status: 'pending', owner: 'playtest', summary: 'Not deployed', evidence: 'No Studio deploy metadata exists for this mod in the current server session.' };
   } else if (!deploy.deployedPath) {
     deployed = { id: 'deployed', label: 'Deployed', shortLabel: 'Deploy', status: 'pending', owner: 'playtest', summary: 'Staged only', evidence: deploy.stagingPath ? `Built to staging at ${deploy.stagingPath}, but no X4 extensions path was written.` : 'Deploy metadata has no game extensions path.' };
-  } else if (!deploy.workspaceHash) {
+  } else if (deploy.sourceFingerprint && input.diskSourceHash && deploy.sourceFingerprint !== input.diskSourceHash) {
+    deployed = { id: 'deployed', label: 'Deployed', shortLabel: 'Deploy', status: 'stale', owner: 'playtest', summary: 'Disk changed', evidence: `The mod folder on disk changed after the ${deploy.deployedAt || 'previous'} deploy. Deploy again to ship the current files.` };
+  } else if (!(deploy.sourceFingerprint && input.diskSourceHash) && !deploy.workspaceHash) {
     deployed = { id: 'deployed', label: 'Deployed', shortLabel: 'Deploy', status: 'stale', owner: 'playtest', summary: 'Identity unknown', evidence: 'A deploy exists, but it predates workspace-hash evidence and cannot prove these current bytes.' };
-  } else if (deploy.workspaceHash !== input.workspaceHash || (deploy.workspaceName && deploy.workspaceName !== input.workspaceName)) {
+  } else if (!(deploy.sourceFingerprint && input.diskSourceHash)
+    && (deploy.workspaceHash !== input.workspaceHash || (deploy.workspaceName && deploy.workspaceName !== input.workspaceName))) {
     deployed = { id: 'deployed', label: 'Deployed', shortLabel: 'Deploy', status: 'stale', owner: 'playtest', summary: 'Workspace changed', evidence: `The current workspace differs from the ${deploy.deployedAt || 'previous'} deploy. Deploy again to refresh proof.` };
   } else {
     deployed = deploy.validationOutcome && deploy.validationOutcome !== 'validation-clean'
@@ -180,7 +204,9 @@ export function buildReadinessStages(input: BuildReadinessInput): ReadinessStage
   let seen: ReadinessStage;
   if (deployed.status === 'stale') {
     seen = { id: 'seen', label: 'Seen in game', shortLabel: 'In game', status: 'stale', owner: 'playtest', summary: 'Deploy stale', evidence: 'Game evidence cannot certify workspace bytes newer than the last deploy.' };
-  } else if (deployed.status !== 'pass') {
+  } else if (deployed.status !== 'pass' && deployed.status !== 'warning') {
+    // A current deploy with validation qualifications still shipped these bytes, so the
+    // game watcher may certify that they loaded (DA-2, #140).
     seen = {
       id: 'seen', label: 'Seen in game', shortLabel: 'In game',
       status: deployed.status === 'unavailable' ? 'unavailable' : 'pending', owner: 'playtest',
@@ -205,7 +231,7 @@ export function buildReadinessStages(input: BuildReadinessInput): ReadinessStage
     input.confirmation &&
     deploy?.deployedAt &&
     input.confirmation.workspaceName === input.workspaceName &&
-    input.confirmation.workspaceHash === input.workspaceHash &&
+    input.confirmation.workspaceHash === readinessConfirmationIdentity(input.workspaceHash, input.diskSourceHash, deploy) &&
     input.confirmation.deployedAt === deploy.deployedAt
   );
   const experience: ReadinessStage = seen.status !== 'pass'
@@ -250,6 +276,8 @@ export function runReadinessSelftest() {
   ok('matching_deploy_passes', stage({}, 'deployed').status === 'pass');
   ok('qualified_deploy_is_not_clean_green', stage({ watcher: { ...readyWatcher,
     lastDeploy: { ...deploy, validationOutcome: 'accepted-findings', deployReceiptId: 'ar_fixture' } } }, 'deployed').status === 'warning');
+  ok('qualified_current_deploy_still_lets_the_game_watcher_certify_loading', stage({ watcher: { ...readyWatcher,
+    lastDeploy: { ...deploy, validationOutcome: 'incomplete-checks', deployReceiptId: 'ar_fixture' } } }, 'seen').status === 'pass');
   ok('no_log_unavailable', stage({ watcher: { ...readyWatcher, verdict: { state: 'no_log', detail: 'no log', errorCount: 0 } } }, 'seen').status === 'unavailable');
   ok('stale_log_is_stale', stage({ watcher: { ...readyWatcher, verdict: { state: 'stale', detail: 'old', errorCount: 0 } } }, 'seen').status === 'stale');
   ok('runtime_errors_fail_seen', stage({ watcher: { ...readyWatcher, verdict: { state: 'loaded_with_errors', detail: 'bad', errorCount: 2 } } }, 'seen').status === 'fail');
@@ -261,6 +289,20 @@ export function runReadinessSelftest() {
   ok('confirmation_store_filters_bad_rows', Object.keys(parseExperienceConfirmations(JSON.stringify({ good: { workspaceName: 'W', workspaceHash: 'h', deployedAt: 'd', confirmedAt: 'c' }, bad: { workspaceName: 2 } }))).join(',') === 'good');
   ok('disk_diff_note_surfaces_on_package_evidence', stage({ packageDiagnostics: [diag('error')], differentDiskFileCount: 3 }, 'package').evidence.includes('Snapshot differs from disk in 3 file(s)'));
   ok('disk_drift_note_surfaces_when_count_zero', stage({ packageDiagnostics: [diag('error')], diskSourceDrifted: true }, 'package').evidence.includes('Workspace snapshot is behind disk'));
+  // DA-2 (#140): a folder-backed deploy is compared with disk, not with the canvas copy.
+  const diskDeploy: DeployEvidence = { ...deploy, workspaceHash: 'deployed-import-hash', sourceFingerprint: '0123456789abcdef:800' };
+  const diskWatcher: ReadinessWatcherEvidence = { ...readyWatcher, lastDeploy: diskDeploy };
+  ok('deploy_matching_disk_passes_even_when_canvas_hash_differs',
+    stage({ watcher: diskWatcher, workspaceHash: 'old-canvas-copy', diskSourceHash: '0123456789abcdef:800' }, 'deployed').status === 'pass');
+  ok('seen_follows_a_disk_matching_deploy',
+    stage({ watcher: diskWatcher, workspaceHash: 'old-canvas-copy', diskSourceHash: '0123456789abcdef:800' }, 'seen').status === 'pass');
+  const diskChanged = stage({ watcher: diskWatcher, workspaceHash: 'deployed-import-hash', diskSourceHash: 'fedcba9876543210:801' }, 'deployed');
+  ok('deploy_is_stale_when_disk_changed_after_it', diskChanged.status === 'stale' && diskChanged.summary === 'Disk changed');
+  ok('disk_bound_confirmation_passes_experience',
+    stage({ watcher: diskWatcher, workspaceHash: 'old-canvas-copy', diskSourceHash: '0123456789abcdef:800',
+      confirmation: { workspaceName: 'W', workspaceHash: 'disk:0123456789abcdef:800', deployedAt: deploy.deployedAt!, confirmedAt: '2026-07-14T12:05:00.000Z' } }, 'experience').status === 'pass');
+  ok('deploy_without_source_fingerprint_keeps_workspace_hash_rule',
+    stage({ workspaceHash: 'new-hash', diskSourceHash: '0123456789abcdef:800' }, 'deployed').status === 'stale');
 
   const passed = checks.filter(check => check.pass).length;
   return { allPassed: passed === checks.length, passed, total: checks.length, checks };
