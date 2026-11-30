@@ -39,6 +39,26 @@ Exit codes: `0` passed, `1` failed the gate, `2` usage or load failure.
 It has not yet been run in hosted CI by this repository; pin `FORGE_REF` to a reviewed tag or commit and treat the first
 run as the verification.
 
+## Composite Action (not published to a marketplace)
+
+`.github/actions/x4-validate/action.yml` wraps the same CLI. Reference it by path and a pinned ref:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: KennyG1990/X4_Forge/.github/actions/x4-validate@<tag-or-sha>
+  with:
+    mod-path: .            # folder of the extension
+    fail-on: error         # error | warning | info | hint
+    # files: |             # optional: only these files (relative to mod-path)
+    #   md/my_script.xml
+    # unpacked: ${{ github.workspace }}/x4-unpacked
+    # additive-only: 'true'
+```
+
+The action checks out nothing itself: it builds the checker from the repository it lives in (`npm ci`, `npm run build:cli`) and runs it. Inputs reach the shell only
+as environment variables. Verified locally by running the same argument assembly against a planted fixture (annotations with file and line, exit 1); it has not yet run in
+hosted CI, so treat the first run as the verification.
+
 ## Honest limits
 
 - A green run without a corpus is a partial check. The summary line shows `coverage=incomplete` when parts did not run.

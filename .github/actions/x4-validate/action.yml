@@ -1,0 +1,55 @@
+name: X4 Forge validate
+description: Run the X4 Forge validator (the Studio's validation engine) on an X4 mod folder in CI. Not published to a marketplace; reference it by path and a pinned ref.
+inputs:
+  mod-path:
+    description: Folder of the extension to validate, relative to the workspace.
+    default: '.'
+  files:
+    description: Optional newline-separated files to check instead of the whole mod (relative to mod-path).
+    default: ''
+  format:
+    description: text, json, sarif or github.
+    default: github
+  fail-on:
+    description: Lowest severity that fails the run (error, warning, info, hint).
+    default: error
+  unpacked:
+    description: Optional folder with unpacked X4 game files (enables schema and reference checks).
+    default: ''
+  additive-only:
+    description: Set to true to enforce that vanilla files are only extended by hooks.
+    default: 'false'
+  node-version:
+    description: Node version used to build and run the checker.
+    default: '24'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+    - name: Build the checker
+      shell: bash
+      working-directory: ${{ github.action_path }}/../../..
+      run: |
+        npm ci
+        npm run build:cli
+    - name: Validate
+      shell: bash
+      env:
+        MOD_PATH: ${{ inputs.mod-path }}
+        FILES: ${{ inputs.files }}
+        FORMAT: ${{ inputs.format }}
+        FAIL_ON: ${{ inputs.fail-on }}
+        UNPACKED: ${{ inputs.unpacked }}
+        ADDITIVE: ${{ inputs.additive-only }}
+        ACTION_ROOT: ${{ github.action_path }}/../../..
+      run: |
+        # Inputs reach the shell only as environment variables, never interpolated into the script.
+        args=("$GITHUB_WORKSPACE/$MOD_PATH" --format "$FORMAT" --fail-on "$FAIL_ON")
+        if [ -n "$UNPACKED" ]; then args+=(--unpacked "$UNPACKED"); fi
+        if [ "$ADDITIVE" = "true" ]; then args+=(--additive-only); fi
+        while IFS= read -r file; do
+          if [ -n "$file" ]; then args+=(--file "$file"); fi
+        done <<< "$FILES"
+        node "$ACTION_ROOT/dist/x4validate.cjs" "${args[@]}"
