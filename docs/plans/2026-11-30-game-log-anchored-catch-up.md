@@ -32,3 +32,11 @@ Status mapping is unchanged, so the effect during catch-up is honest:
 
 ## Rollback
 Revert the commit.
+
+## Follow-up: keep the anchor across a sidecar restart
+- **Problem [REPRODUCED in the dev sidecar]:** `GET /api/agent/game-log/status` (and `/api/agent/runtime/game-log`) used only the in-memory last deploy. After a sidecar restart there was no deploy fence, so the read was unanchored and the load scrolled out of the window again. With a 20 MB log, `seenByX4` and `loadedCleanly` were both `null`, and `loadEvidence` read `incomplete-log-coverage`.
+- **Change:** `gameLogDeployInfo(modId)` prefers the in-memory deploy for that mod. Otherwise it recovers the retained per-workspace deploy context (the runtime debugger keeps it with the recorded log boundary) and caches it.
+- **Dev evidence:** recorded a deploy, appended a load line and 20 MB of log, restarted the sidecar, then polled three times.
+  - Poll 1: `deployed: true`, `seenByX4: true`, `loadedCleanly: null`, `loadEvidence.scannedFromByte` at the load line, coverage limited.
+  - Poll 2: `loadedCleanly: true`, coverage complete.
+  - Poll 3: 0 bytes rescanned.

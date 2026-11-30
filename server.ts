@@ -2520,6 +2520,32 @@ function recordSuccessfulDeploy(req: express.Request, info: LastDeployInfo): Las
   return normalizedInfo;
 }
 
+/**
+ * #57: game-log status reports on one mod. Use that mod's deploy and its recorded log boundary,
+ * also after a sidecar restart cleared the in-memory last deploy: the retained per-workspace deploy
+ * context carries the same boundary, so seenByX4 / loadedCleanly stay anchored to it.
+ */
+function gameLogDeployInfo(modIdInput?: string): LastDeployInfo | null {
+  const wanted = String(modIdInput || '').trim().toLowerCase();
+  const matches = (info: LastDeployInfo | null | undefined): info is LastDeployInfo => !!info && (!wanted
+    || [info.modId, info.contentId, info.deployedPath ? path.basename(info.deployedPath) : '']
+      .some(id => !!id && id.toLowerCase() === wanted));
+  if (!wanted || matches(lastDeployInfo)) return lastDeployInfo;
+  let best: LastDeployInfo | null = null;
+  for (const row of workspaceRegistry.list()) {
+    let info = lastDeployByWorkspaceId.get(row.workspaceId) ?? null;
+    if (!info) {
+      const retained = runtimeDebuggerAdapter.readDeployContext(row.workspaceId);
+      if (!retained) continue;
+      info = retained.info;
+      if (retained.boundary) gameLogDeployBoundaries.set(info, retained.boundary);
+      lastDeployByWorkspaceId.set(row.workspaceId, info);
+    }
+    if (matches(info) && (!best || Date.parse(info.deployedAt) > Date.parse(best.deployedAt))) best = info;
+  }
+  return best ?? lastDeployInfo;
+}
+
 function deployInfoForWorkspace(record: WorkspaceRecord): LastDeployInfo | null {
   const inMemory = lastDeployByWorkspaceId.get(record.workspaceId);
   if (inMemory) return inMemory;
@@ -10922,7 +10948,7 @@ app.get("/api/agent/diagnostics", (req, res) => {
 app.get("/api/agent/game-log/status", (req, res) => {
   try {
     const modId = typeof req.query.modId === "string" ? req.query.modId : undefined;
-    return res.json(getGameLogStatus(modId));
+    return res.json(getGameLogStatus(modId, undefined, gameLogDeployInfo(modId)));
   } catch (error) {
     return res.status(500).json({
       status: "error",
@@ -17675,7 +17701,7 @@ app.get("/api/agent/runtime/game-log", (req, res) => {
       workspaceName = ws.name;
     }
 
-    const raw = getGameLogStatus(explicitModId, workspaceName);
+    const raw = getGameLogStatus(explicitModId, workspaceName, gameLogDeployInfo(explicitModId));
     const logAvailable = raw.status !== 'no_log';
     const rawAny = raw as Record<string, unknown>;
     const lastDeployRedacted = raw.lastDeploy
