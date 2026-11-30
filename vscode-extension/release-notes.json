@@ -1,4 +1,11 @@
 {
+  "0.0.99": [
+    "Work from your mod folder as the single source of truth: a mod imported from a folder refreshes from disk on its own when it has no unsaved Studio edits, large mods load with one click instead of stalling the Studio, validation always checks the files on disk, and Deploy and In game compare against disk rather than an old Studio copy.",
+    "Use a cleaner Studio: a redesigned two-row shell with consolidated Mission Director, AI script, economy, XML patch, localization and HUD workbenches, a Beginner mode that shows one status line and one next action, and a pattern library for saving and reusing node patterns across the canvas and VS Code.",
+    "Let agents work across several mods: new agent keys work across all workspaces by default, an agent can register a workspace for a sibling mod itself, and a deploy aimed at the wrong mod says exactly which workspace or Studio step fixes it. Large workspaces adopt and save without HTML error pages, and the IDE Problems panel hides informational notes unless you turn them on.",
+    "Reload the running game after a deploy when you choose to, with marker readback and clear advice on whether a change needs a UI reload, a Mission Director refresh, or a save load.",
+    "Catch more real mistakes with fewer false alarms: Mission Director variable tracking across do_any, inherited sub-cues and included actions; Lua event registrations through protected calls, setfenv, rawget aliases, record holders and lookup tables; property reads that vanilla never makes on a datatype; non-blackboard component access; closed XSD keyword values; and a guard against patches that would replace or remove vanilla content."
+  ],
   "0.0.98": [
     "Attribute workspace replacement and merge calls across fourteen persistence, diagnostics, recovery, and receipt stages in response headers, JSON payloads, and Action Ledger rows while skipping redundant workspace hash recomputation.",
     "Narrow X4 script property checks across positive isclass guards in do_if, do_elseif, and top-level and expressions in Mission Director and AI scripts, preserve variable datatype hints across multi-segment chains, ignore declaration name and id attributes on script headers, and resolve mixed-case local cue names cleanly.",
