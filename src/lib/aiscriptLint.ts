@@ -176,27 +176,28 @@ export function lintAiscriptCalls(files: readonly AiFile[]): {
         };
         parameterIndexes.set(targetFile, parameters);
       }
-      const suppliedFolded = new Set(call.arguments.map(parameter => parameter.name.toLowerCase()));
+      // Parameter names are case-sensitive in the engine (X4 9.00 witness, #122): the exact spelling is the key.
+      const supplied = new Set(call.arguments.map(parameter => parameter.name));
       const { line, column } = script;
       const target = { file: targetFile.path, line, column };
-      // Exact spelling is established. A case-only mismatch has no qualified engine verdict yet.
+      // The engine warns "unexpected parameter" for a name that is not declared with this exact spelling.
       for (const argument of call.arguments) {
         const declaredName = parameters.declared.get(argument.name.toLowerCase());
-        if (declaredName !== undefined) {
-          if (declaredName !== argument.name) caseUnresolved++;
-          continue;
-        }
+        if (declaredName === argument.name) continue;
+        if (declaredName !== undefined) caseUnresolved++;
         findings.push({
           code: 'aiscript.run_script_param_undeclared', severity: 'warning', filePath: file.path, target,
           line: argument.line, column: argument.column, param: argument.name,
           sourceRef: `run_script@${argument.column}/${callee}/${argument.name}`,
-          detail: `AI script "${callee}" does not declare the supplied parameter "${argument.name}".`,
+          detail: declaredName !== undefined
+            ? `AI script "${callee}" declares "${declaredName}", not "${argument.name}". Parameter names are case-sensitive, so this value does not bind.`
+            : `AI script "${callee}" does not declare the supplied parameter "${argument.name}".`,
         });
       }
       for (const parameter of parameters.required) {
-        if (suppliedFolded.has(parameter.name.toLowerCase())) continue;
+        if (supplied.has(parameter.name)) continue;
         findings.push({
-          code: 'aiscript.run_script_param_required', severity: 'info', filePath: file.path,
+          code: 'aiscript.run_script_param_required', severity: 'warning', filePath: file.path,
           target: { file: targetFile.path, line: parameter.line, column: parameter.column },
           line: call.line, column: call.column, param: parameter.name,
           sourceRef: `run_script@${call.column}/${callee}/${parameter.name}`,
@@ -422,13 +423,17 @@ export function runAiscriptLintSelftest(): {
   const missingArg = resolved(caller(call('<save_retval name="Target" variable="$out"/>'))).findings;
   ok('a return assignment cannot fill a required input',
     missingArg.length === 1 && missingArg[0].code === 'aiscript.run_script_param_required'
-      && missingArg[0].severity === 'info' && missingArg[0].target?.line === 2 && missingArg[0].param === 'Target', missingArg);
+      && missingArg[0].severity === 'warning' && missingArg[0].target?.line === 2 && missingArg[0].param === 'Target', missingArg);
   const disabled = resolved(caller(call(unknownInput, undefined, ' chance="0"')));
   ok('the schema-defined disabled action makes no claim',
     disabled.checked === 0 && disabled.skipped === 0 && disabled.findings.length === 0);
   const caseOnly = resolved(caller(call(argument('target'))));
-  ok('case-only parameter behavior remains unqualified',
-    caseOnly.caseUnresolved === 1 && caseOnly.findings.length === 0);
+  ok('a case-only spelling is a finding: the engine reports both the unexpected and the missing name (#122)',
+    caseOnly.caseUnresolved === 1 && caseOnly.findings.length === 2
+    && caseOnly.findings.some(f => f.code === 'aiscript.run_script_param_undeclared' && f.severity === 'warning'
+      && f.param === 'target' && /case-sensitive/.test(f.detail))
+    && caseOnly.findings.some(f => f.code === 'aiscript.run_script_param_required' && f.severity === 'warning' && f.param === 'Target'),
+    caseOnly.findings);
   const unknownCalls = resolved(caller(call(unknownInput, '$script') + call(unknownInput, "'Forge.Qa.Target'")));
   ok('dynamic and unqualified case spelling do not choose a callee',
     unknownCalls.skipped === 2 && unknownCalls.checked === 0 && unknownCalls.findings.length === 0);

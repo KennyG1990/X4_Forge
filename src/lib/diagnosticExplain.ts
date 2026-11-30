@@ -450,7 +450,7 @@ const GUIDANCE: Array<{ matches: (code: string) => boolean; value: Guidance }> =
     matches: code => code === 'aiscript.run_script_param_required' || code === 'aiscript.run_script_param_undeclared',
     value: {
       title: 'AI script run_script call arguments do not match target params',
-      why: 'A literal <run_script> call passes an undeclared <param name="..."/> or omits a parameter that has no default in the resolved project-local <aiscript><params> declaration.',
+      why: 'A literal <run_script> call passes an undeclared (or differently-cased: parameter names are case-sensitive) <param name="..."/> or omits a parameter that has no default in the resolved project-local <aiscript><params> declaration.',
       impact: 'Undeclared argument names never bind in the callee, and omitted required inputs can leave the called AI script without expected state.',
       next: 'Jump to the target AI script <params> block and align the <run_script> <param> names and required values.',
       basis: 'project-local AI script signature and literal run_script argument lint',
