@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sourceFingerprint": "08948a59da2eeb5d2b56b27d59f12147ece8f72de469c9f2f82fdb4a37ff6418",
+  "sourceFingerprint": "f2757d6777f2f6451efbd378ef45eaa6112f8a50992c2379f197f99bb97cf20c",
   "policy": "Every raw production filesystem mutation source is count-pinned here. Authoritative files use atomic sibling promotion; stronger tree, archive, append-log, SQLite, retention, ephemeral, and fixture contracts remain explicit exceptions.",
   "writers": [
     {
@@ -940,6 +940,25 @@
       ],
       "rationale": "Creates a disposable manifest, authored XML and project rules. Edits only that fixture's manifest to test the stale-input refusal.",
       "failureContract": "The fixture is unique and cleanup requires its resolved parent to match the original temporary root. A fixture or cleanup failure fails the test."
+    },
+    {
+      "file": "src/lib/catReader.ts",
+      "calls": {
+        "writeFileSync": 7,
+        "mkdirSync": 3,
+        "rmSync": 1,
+        "mkdtempSync": 1
+      },
+      "categories": [
+        "isolated-artifact-stage",
+        "fixture-only"
+      ],
+      "owners": [
+        "materializeCorpusFromCatalogs",
+        "runCatReaderSelftest"
+      ],
+      "rationale": "materializeCorpusFromCatalogs copies catalog entries into a Forge-owned target folder (corpus cache) and refuses any target inside the game install before creating anything; the game install is only read. The remaining raw calls build synthetic .cat/.dat fixtures in a unique temporary root.",
+      "failureContract": "A refused or failed materialize leaves the game install untouched; the selftest removes its unique temporary root in a finally block."
     }
   ],
   "hostStores": [
