@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from './request-transport';
-import { E2E_API_ORIGIN } from '../../playwright.config';
+import { E2E_API_ORIGIN, E2E_RUNTIME } from '../../playwright.config';
 import { ephemeralWorkspaceHeaders, readServerWorkspace, seedServerWorkspace } from './ephemeral';
 
 const VALID_MD = (tag = 'ok') => `<?xml version="1.0" encoding="utf-8"?>
@@ -164,34 +164,40 @@ test('disk-authoritative workspace sync covers clean auto-reload, local-edit gua
     }
     expect(fs.readdirSync(archiveDir).filter(name => name.startsWith('replaced_'))).toHaveLength(archivesAfterLegacy);
 
-    // 4. Stale validation honesty: local draft differing from disk surfaces reload CTA in PackageModDoctor.
-    await page.evaluate(() => {
-      const api = (window as any).__X4_E2E__;
-      const current = api.getWorkspace();
-      const broken = structuredClone(current);
-      broken.version = '351';
-      broken.xmlPatches = [
-        ...(broken.xmlPatches || []),
-        {
-          id: 'bad_patch_local',
-          targetFile: 'libraries/wares.xml',
-          action: 'replace',
-          sel: '',
-          content: '',
-          includeInBuild: true,
-        },
-      ];
-      api.setWorkspace(broken);
-    });
-    await page.locator('[data-sidebar-tab="diagnostics"]').click();
-    await page.getByTestId('diagnostics-scope-package').click();
-    const diffSummary = page.locator('summary', { hasText: 'files that differ' }).or(page.locator('summary', { hasText: 'file that differs' }));
-    await expect(diffSummary).toBeVisible({ timeout: 15_000 });
-    await diffSummary.click();
-    const valReloadBtn = page.getByTestId('validation-reload-from-disk-btn');
-    await expect(valReloadBtn).toBeVisible();
-    await valReloadBtn.click();
-    await expect.poll(async () => (await readServerWorkspace()).version, { timeout: 10_000 }).toBe('350');
+    // Step 4 injects a local draft through the development-only __X4_E2E__ hook, which production
+    // (compiled) builds do not expose by design; it runs in source mode only.
+    if (E2E_RUNTIME.mode === 'source') {
+      // 4. Stale validation honesty: local draft differing from disk surfaces reload CTA in PackageModDoctor.
+      await page.evaluate(() => {
+        const api = (window as any).__X4_E2E__;
+        const current = api.getWorkspace();
+        const broken = structuredClone(current);
+        broken.version = '351';
+        broken.xmlPatches = [
+          ...(broken.xmlPatches || []),
+          {
+            id: 'bad_patch_local',
+            targetFile: 'libraries/wares.xml',
+            action: 'replace',
+            sel: '',
+            content: '',
+            includeInBuild: true,
+          },
+        ];
+        api.setWorkspace(broken);
+      });
+      await page.locator('[data-sidebar-tab="diagnostics"]').click();
+      await page.getByTestId('diagnostics-scope-package').click();
+      const diffSummary = page.locator('summary', { hasText: 'files that differ' }).or(page.locator('summary', { hasText: 'file that differs' }));
+      await expect(diffSummary).toBeVisible({ timeout: 15_000 });
+      await diffSummary.click();
+      const valReloadBtn = page.getByTestId('validation-reload-from-disk-btn');
+      await expect(valReloadBtn).toBeVisible();
+      await valReloadBtn.click();
+      await expect.poll(async () => (await readServerWorkspace()).version, { timeout: 10_000 }).toBe('350');
+    } else {
+      test.info().annotations.push({ type: 'source-only-step', description: 'Step 4 needs the development-only __X4_E2E__ hook.' });
+    }
   } finally {
     await request.post(`${E2E_API_ORIGIN}/api/schema/config`, {
       headers,
