@@ -1,4 +1,9 @@
 {
+  "0.0.100": [
+    "Deploy large mods faster: the extension check that runs after every deploy reuses its Lua analysis when your Lua files have not changed (about 15 s down to 3 s on a large UI mod), and each deploy reports how long its staging copy took.",
+    "Keep disk use in check: the full workspace snapshot that used to be written into the staging copy on every deploy (over 100 MB for a large mod) is now off by default. Turn it on in the deploy dialog if you want it; the newest five are kept and nothing existing is deleted.",
+    "Trust the game-log status for a whole session: 'seen by X4' and 'loaded cleanly' now stay tied to your last deploy even after hours of play or a Forge backend restart, and show as unknown rather than wrong while a long log is still being read."
+  ],
   "0.0.99": [
     "Work from your mod folder as the single source of truth: a mod imported from a folder refreshes from disk on its own when it has no unsaved Studio edits, large mods load with one click instead of stalling the Studio, validation always checks the files on disk, and Deploy and In game compare against disk rather than an old Studio copy.",
     "Use a cleaner Studio: a redesigned two-row shell with consolidated Mission Director, AI script, economy, XML patch, localization and HUD workbenches, a Beginner mode that shows one status line and one next action, and a pattern library for saving and reusing node patterns across the canvas and VS Code.",
