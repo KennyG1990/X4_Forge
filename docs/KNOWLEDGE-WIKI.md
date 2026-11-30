@@ -143,14 +143,23 @@ Nothing goes to the wiki until the owner confirms this list. Candidates, all aut
 
 Each seeded page would carry: a title, the snippet, an anti-pattern example, the rationale, the proof tier, the validation date, and the license line. Seeds from this repository carry the repository's license.
 
-## 9. Delivery plan
+## 9. Delivery status
 
-| Step | Content | Window needed |
+| Step | Content | Status |
 |---|---|---|
-| 1 | This document and the tracking issue | No |
-| 2 | Read side library, cache and CLI (`shared/knowledgeWiki.ts`, `npm run knowledge:pull`): manifest validation, hash-verified fetch, offline cache, selftest against a local mock server | No |
-| 3 | Sidecar route and a "Forge knowledge" tab in the Wiki page; a setting; proof in the dev IDE | Yes (route registries, installed proof) |
-| 4 | Owner enables the wiki and decides section 7 | Owner |
-| 5 | Publish workflow and mirror (`docs/knowledge/` to the wiki) | After step 4 |
-| 6 | Candidate builder in the Studio (preview-first, off by default) and the intake | After step 4 |
-| 7 | The gate, quorum and replacement review | After step 6 |
+| 1 | Design document and tracking issue | Done |
+| 2 | Read side library, cache and CLI (`shared/knowledgeWiki.ts`, `src/lib/knowledgeWikiClient.ts`, `npm run knowledge:pull`) | Done; verified against the live wiki (14 pages pulled and hash-verified) |
+| 3 | Sidecar route and a "Forge knowledge" tab in the Wiki page, with the ON/OFF setting | Queued for a machine window (route registries, installed proof) |
+| 4 | Owner enables the wiki | Done |
+| 5 | `docs/knowledge/` seed batch (14 pages, CC0) and the mirror workflow | Done; first run published to the wiki with the repository `GITHUB_TOKEN` (no secret needed) |
+| 6 | Intake: "Knowledge candidate" issue form | Done |
+| 7 | Gate workflow (static verification, labels, staged branch, pull request) | Done; smoke-tested on a real issue. Opening the pull request itself needs the repository setting "Allow GitHub Actions to create and approve pull requests" (currently off); until then the gate leaves a one-click compare link |
+| 8 | In-app candidate builder (preview-first, OFF by default) | Not started |
+
+### Operating notes
+
+- **The mirror:** merging to `docs/knowledge/` on `main` runs `Knowledge mirror`, which rebuilds Home, `_Sidebar.md`, `index.json` and the pages and pushes to the wiki. It is the only writer. Verified: `GITHUB_TOKEN` with `contents: write` can push to this repository's wiki.
+- **The gate:** it runs the checks in `shared/knowledgeIntake.ts` (parse the form, bounds, leak scan, XML or Lua syntax, evidence completeness, tier quorum, duplicate and replacement rules). It has no game and no schema corpus, so a maintainer runs the full validator on the page before merging (`npm run validate:mod` with a corpus). Maintainers can set the repository variable `KNOWLEDGE_DENY_TERMS` (comma list) so private terms are refused by both the gate and the mirror without being written in the repository.
+- **Review:** `.github/CODEOWNERS` assigns `docs/knowledge/` to the owner. It is advisory until branch protection requires code-owner review.
+- **Naming rule:** the third-party UI framework may be named only as a "compatible with" target; existing mentions were not scrubbed.
+- **Seeds corrected on the way:** validating the seed snippets against the full corpus found three real defects in the built-in content, now fixed: recipe `show_help` text was quoted twice, and two pattern `debug_text` values were not valid expressions. All seed MD snippets now validate with no findings.
