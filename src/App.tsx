@@ -77,6 +77,7 @@ import {
   decideDiskSyncAction,
   mayRefreshFromDiskWithoutAsking,
   type SourceReimportTarget,
+  manualReloadRetryHeads,
   type WorkspaceSourceSyncStatus,
 } from './lib/workspaceSourceSync';
 import {
@@ -2372,16 +2373,23 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
       }
 
       syncAuthorityEpochRef.current += 1;
-      const commitRes = await fetch('/api/agent/workspace', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspace: importData.workspace,
-          expectedHead,
-          expectedSnapshotHash,
-        }),
-      });
-      const commitData = await commitRes.json().catch(() => null);
+      const postCommit = async (head: string, snapshotHash: string) => {
+        const response = await fetch('/api/agent/workspace', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspace: importData.workspace,
+            expectedHead: head,
+            expectedSnapshotHash: snapshotHash,
+          }),
+        });
+        return { response, data: await response.json().catch(() => null) };
+      };
+      let { response: commitRes, data: commitData } = await postCommit(expectedHead, expectedSnapshotHash);
+      // The server head moved since the canvas last saw it (an agent API write such as a deploy).
+      // An explicit manual reload adopts the head the conflict reports and retries once.
+      const retryHeads = manualReloadRetryHeads(mode, commitRes.status, commitData);
+      if (retryHeads) ({ response: commitRes, data: commitData } = await postCommit(retryHeads.expectedHead, retryHeads.expectedSnapshotHash));
       if (selectedWorkspaceId() !== scopeWorkspaceId) return false;
       if (!commitRes.ok || !commitData?.success) {
         throw new Error(commitData?.error || `Disk sync commit failed (${commitRes.status}).`);

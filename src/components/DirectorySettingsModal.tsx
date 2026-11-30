@@ -203,6 +203,8 @@ export default function DirectorySettingsModal({
   const [corpusStatus, setCorpusStatus] = useState<CorpusScanStatus | null>(null);
   const [coverageError, setCoverageError] = useState('');
   const [coverageRefresh, setCoverageRefresh] = useState(0);
+  // A failed read must be retryable without closing the dialog; Save stays disabled until a read succeeds.
+  const [configLoadNonce, setConfigLoadNonce] = useState(0);
   const [directoryIssues, setDirectoryIssues] = useState<DirectoryPathIssue[]>([]);
   const [detection, setDetection] = useState<{ state: 'idle' | 'scanning' | 'found' | 'notfound' | 'error'; source?: string; message?: string }>({ state: 'idle' });
   const [activeCategory, setActiveCategory] = useState<'all' | 'paths' | 'workbench' | 'packaging' | 'ai' | 'community'>('all');
@@ -254,12 +256,13 @@ export default function DirectorySettingsModal({
         setResolved(res.resolved || null);
         setDirectoryIssues(res.directorySafety?.issues || []);
         setDirectorySettingsLocked(settingsLocked);
+        setStatus(current => current.type === 'error' && current.msg.startsWith('Could not load directory config') ? { type: 'idle', msg: '' } : current);
         if (!configuredGamePath && !res.resolved?.isolatedScratch && !settingsLocked) void detectGameInstall(false);
       } catch (error: any) {
         setStatus({ type: 'error', msg: `Could not load directory config from the server: ${error?.message || 'request failed'}` });
       }
     })();
-  }, [isOpen, detectGameInstall]);
+  }, [isOpen, detectGameInstall, configLoadNonce]);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -903,6 +906,15 @@ export default function DirectorySettingsModal({
               }`}
             >
               {status.msg}
+              {status.type === 'error' && status.msg.startsWith('Could not load directory config') && (
+                <button
+                  type="button"
+                  onClick={() => setConfigLoadNonce(value => value + 1)}
+                  className="ml-3 underline text-sky-300 hover:text-sky-200 cursor-pointer"
+                >
+                  Retry (your saved paths are unchanged)
+                </button>
+              )}
             </div>
           )}
 

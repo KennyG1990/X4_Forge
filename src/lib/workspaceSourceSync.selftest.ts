@@ -19,6 +19,7 @@ import {
   isLargeScriptSource,
   isStampBehindDisk,
   LARGE_SOURCE_SCRIPT_BYTES,
+  manualReloadRetryHeads,
   mayRefreshFromDiskWithoutAsking,
   scriptSourceBytes,
   shouldArchiveReplacedCopy,
@@ -83,6 +84,20 @@ function makeDriftStatus(over: Partial<WorkspaceSourceSyncStatus> = {}): Workspa
 
 export function runWorkspaceSourceSyncSelftest(): { passed: number; total: number } {
   const checks: Array<[string, () => void]> = [
+    [
+      'manual_reload_adopts_the_conflict_heads_once_and_auto_never_retries',
+      () => {
+        const conflict = { error: 'head_conflict', currentHead: 'srvhead', currentSnapshotHash: 'srvsnap' };
+        assert.deepEqual(manualReloadRetryHeads('manual', 409, conflict), { expectedHead: 'srvhead', expectedSnapshotHash: 'srvsnap' });
+        assert.deepEqual(manualReloadRetryHeads('manual', 409, { ...conflict, error: 'snapshot_conflict' }),
+          { expectedHead: 'srvhead', expectedSnapshotHash: 'srvsnap' });
+        assert.equal(manualReloadRetryHeads('auto', 409, conflict), null, 'auto refresh never overrides a moved head');
+        assert.equal(manualReloadRetryHeads('manual', 500, conflict), null);
+        assert.equal(manualReloadRetryHeads('manual', 409, { error: 'version_conflict', currentHead: 'a', currentSnapshotHash: 'b' }), null);
+        assert.equal(manualReloadRetryHeads('manual', 409, { error: 'head_conflict', currentHead: 'a' }), null, 'needs both heads');
+        assert.equal(manualReloadRetryHeads('manual', 409, null), null);
+      },
+    ],
     [
       'clean_imported_workspace_allows_auto_reload',
       () => {

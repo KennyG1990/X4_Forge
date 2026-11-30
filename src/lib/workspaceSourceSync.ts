@@ -248,3 +248,21 @@ export function decideDiskSyncAction(params: {
 
   return 'prompt-banner';
 }
+
+/**
+ * A manual "Load disk version" is an explicit replace. When the server head moved since the canvas
+ * last saw it (another writer, for example a deploy through the agent API), the compare-and-swap
+ * answers head_conflict / snapshot_conflict with the heads it holds now. Adopt them once and retry;
+ * the replaced copy is archived and Undo restores it. Auto mode never retries.
+ */
+export function manualReloadRetryHeads(
+  mode: 'auto' | 'manual',
+  status: number,
+  body: { error?: unknown; currentHead?: unknown; currentSnapshotHash?: unknown } | null | undefined,
+): { expectedHead: string; expectedSnapshotHash: string } | null {
+  if (mode !== 'manual' || status !== 409 || !body) return null;
+  if (body.error !== 'head_conflict' && body.error !== 'snapshot_conflict') return null;
+  if (typeof body.currentHead !== 'string' || !body.currentHead
+    || typeof body.currentSnapshotHash !== 'string' || !body.currentSnapshotHash) return null;
+  return { expectedHead: body.currentHead, expectedSnapshotHash: body.currentSnapshotHash };
+}

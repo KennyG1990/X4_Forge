@@ -340,6 +340,37 @@ export function readXsdConfig(): XsdConfig {
   }
 }
 
+/**
+ * Strict read for a read-modify-write. readXsdConfig degrades an unreadable file to {} so the app
+ * keeps running, but a writer that merges one changed field into that {} and saves would silently
+ * drop every saved directory (a transient sharing violation on Windows is enough). An existing
+ * file that cannot be read after short retries therefore throws; a file that is readable but not
+ * valid JSON is backed up beside itself before it can be replaced.
+ */
+export function readXsdConfigForWrite(): XsdConfig {
+  const fullPath = configPath();
+  if (!fs.existsSync(fullPath)) return {};
+  let raw: string | undefined;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 4 && raw === undefined; attempt++) {
+    try { raw = fs.readFileSync(fullPath, 'utf8'); }
+    catch (error) {
+      lastError = error;
+      if (attempt < 3) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
+    }
+  }
+  if (raw === undefined) {
+    throw new Error(`Saved directory settings exist but could not be read (${(lastError as Error)?.message || 'read failed'}); nothing was changed. Try again.`);
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as XsdConfig : {};
+  } catch {
+    try { atomicWriteFile(`${fullPath}.corrupt.bak`, raw); } catch { /* the backup is best effort */ }
+    return {};
+  }
+}
+
 export function writeXsdConfig(config: XsdConfig, options?: AtomicWriteOptions): void {
   atomicWriteFile(configPath(), `${JSON.stringify(config, null, 2)}\n`, options);
 }

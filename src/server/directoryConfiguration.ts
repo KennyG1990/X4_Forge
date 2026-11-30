@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { normalizeDeployFormat, type DeployFormat } from '../lib/deployFormat';
 import { validateDirectoryRoles, type DirectoryPathIssue } from '../lib/pathRoles';
-import { readXsdConfig, resolveXsdConfig, type XsdConfig, type ResolvedXsdConfig } from '../lib/xsdParser';
+import { readXsdConfigForWrite, resolveXsdConfig, type XsdConfig, type ResolvedXsdConfig } from '../lib/xsdParser';
 
 type ConfigurationBody = Record<string, unknown> | null | undefined;
 interface ConfigurationReaders {
@@ -30,7 +30,7 @@ export type DirectoryConfigurationPlan = {
 export function planDirectoryConfigurationChange(
   body: ConfigurationBody,
   ownerRootsLocked: boolean,
-  readers: ConfigurationReaders = { readConfig: readXsdConfig, resolveConfig: resolveXsdConfig },
+  readers: ConfigurationReaders = { readConfig: readXsdConfigForWrite, resolveConfig: resolveXsdConfig },
 ): DirectoryConfigurationPlan {
   if (ownerRootsLocked && ['schemaDir', 'x4GamePath', 'modWorkspacePath', 'filesystemPath', 'x4ReferenceRoot', 'snapshotTempPath']
     .some(field => body && Object.hasOwn(body, field))) {
