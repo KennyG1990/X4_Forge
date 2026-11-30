@@ -6999,6 +6999,22 @@ export const FORGE_UI_ACTION_PARITY_CENSUS: readonly ForgeUiActionParityRowV1[] 
     missingBehavior: 'Backend sidecar start/restart/stop/log inspection and opening the Studio panel are VS Code/Antigravity host commands with no headless agent or MCP lifecycle bootstrap (#53).',
   },
   {
+    id: 'extension.support_commands.local',
+    domain: 'extension-and-backend-lifecycle',
+    title: 'Show the directional faction starting-relations matrix and build a reviewed troubleshooting evidence pack from the IDE',
+    status: 'missing',
+    uiAnchors: [
+      'vscode-extension/src/supportCommands.ts::showFactionMatrix',
+      'vscode-extension/src/supportCommands.ts::createEvidencePack',
+    ],
+    capabilityIdentities: [],
+    apiRoutes: [],
+    mcpTools: [],
+    coverage: { extensionCommands: ['x4forge.factionMatrix', 'x4forge.evidencePack'] },
+    ownerIssue: '#19',
+    missingBehavior: 'Both commands run in the extension host with the shared libraries (shared/factionRelationMatrix.ts, shared/evidencePack.ts) and read only the files the user selects; the evidence pack writes only the ZIP the user names after a modal review. They have no sidecar route, MCP tool or Studio panel yet (tracked on #91 and #88), and have not been proven in an installed IDE.',
+  },
+  {
     id: 'files.bulk_transform.execute',
     domain: 'source-files-and-undo',
     title: 'Preview and apply deterministic multi-file corpus transforms',

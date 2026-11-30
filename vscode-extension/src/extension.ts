@@ -16,6 +16,7 @@
  *    .studio-state unless the user explicitly configures it.
  */
 
+import { createEvidencePack, showFactionMatrix } from "./supportCommands";
 import * as vscode from "vscode";
 import { spawn, type ChildProcess } from "node:child_process";
 import * as crypto from "node:crypto";
@@ -1716,6 +1717,8 @@ export function activate(context: vscode.ExtensionContext): void {
         finally { finishCommand(commandOutcome); }
       }),
       vscode.commands.registerCommand("x4forge.showCapabilities", showIdeCapabilities),
+      vscode.commands.registerCommand("x4forge.factionMatrix", () => showFactionMatrix()),
+      vscode.commands.registerCommand("x4forge.evidencePack", () => createEvidencePack(String(context.extension.packageJSON.version ?? "unknown"))),
       vscode.commands.registerCommand("x4forge.stopSidecar", () => {
         const finishCommand = beginNativeOperation('native.command');
         let commandOutcome: ForgePerformanceOutcome = 'ok';

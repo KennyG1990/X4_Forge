@@ -103,6 +103,14 @@
         "title": "X4 Forge: Show IDE Capabilities"
       },
       {
+        "command": "x4forge.factionMatrix",
+        "title": "X4 Forge: Show Faction Starting Relations Matrix"
+      },
+      {
+        "command": "x4forge.evidencePack",
+        "title": "X4 Forge: Create Troubleshooting Evidence Pack"
+      },
+      {
         "command": "x4forge.createAgentKey",
         "title": "X4 Forge: Create Agent Key"
       },
