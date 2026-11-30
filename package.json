@@ -53,6 +53,8 @@
     "test:config-read-safety": "tsx scripts/config-read-safety.selftest.ts",
     "faction:matrix": "tsx scripts/x4faction-matrix.ts",
     "test:faction-matrix": "tsx scripts/x4faction-matrix.ts --selftest",
+    "evidence:pack": "tsx scripts/x4evidence-pack.ts",
+    "test:evidence-pack": "tsx scripts/x4evidence-pack.ts --selftest",
     "test:validate-named-files": "tsx scripts/validate-named-files.selftest.ts",
     "test:project-validation-overlay": "tsx scripts/project-validation-overlay.selftest.ts",
     "test:disk-authority": "tsx src/lib/workspaceSourceSync.selftest.ts",
