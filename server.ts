@@ -387,7 +387,7 @@ import { runTFileLintSelftest, literalEditorTextReference } from "./src/lib/tFil
 import { runFactionsLintSelftest } from "./src/lib/factionsLint";
 import { runGodLintSelftest } from "./src/lib/godLint";
 import { atomicWriteFile, atomicWriteJson, runWorkspaceStateSelftest } from "./src/lib/workspaceState";
-import { WorkspaceRegistry, runWorkspaceRegistrySelftest, validWorkspaceId, type WorkspaceRecord } from "./src/lib/workspaceRegistry";
+import { WorkspaceRegistry, WorkspaceTooLargeError, runWorkspaceRegistrySelftest, validWorkspaceId, type WorkspaceRecord } from "./src/lib/workspaceRegistry";
 import { runContinuousPollingSelftest } from "./src/lib/continuousPolling.selftest";
 import {
   applyForgeCapabilityFixedBody,
@@ -9991,7 +9991,24 @@ function applyWorkspaceMutation(
     // B2s3/ADR-F5: all real writes go through the immutable registry commit chokepoint;
     // workspace selection remains tab-local and is never changed by a mutation.
     const persistStartedAt = workspaceMonotonicNowMs();
-    record = registry.commit(record.workspaceId, nextWorkspace, opts.force ? 'api:forced' : (isLegacyWrite ? 'api:legacy-first-contact' : 'api:cas'));
+    try {
+      record = registry.commit(record.workspaceId, nextWorkspace, opts.force ? 'api:forced' : (isLegacyWrite ? 'api:legacy-first-contact' : 'api:cas'));
+    } catch (error) {
+      if (!(error instanceof WorkspaceTooLargeError)) throw error;
+      // Nothing was written: say why instead of a generic receipt failure (large-mod reload from disk).
+      return {
+        status: 413,
+        changed: false,
+        internalTimingsMs: { diagnosticsMs, registryPersistMs: 0 },
+        body: {
+          success: false,
+          code: 'WORKSPACE_TOO_LARGE',
+          error: `This mod's Studio copy is ${Math.round(error.bytes / 1048576)} MiB, above the ${Math.round(error.limit / 1048576)} MiB this Forge accepts. Update X4 Forge Studio, or open the mod from its folder in the text editor.`,
+          workspaceId: record.workspaceId,
+          currentVersion,
+        },
+      };
+    }
     registryPersistMs = roundWorkspaceDurationMs(workspaceMonotonicNowMs() - persistStartedAt);
   }
   return {

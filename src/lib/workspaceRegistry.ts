@@ -220,6 +220,14 @@ function validIndex(value: unknown): value is WorkspaceRegistryIndex {
     row.workspaceIds.includes(row.defaultWorkspaceId!) && typeof row.migratedAt === 'string';
 }
 
+/** A workspace larger than the registry accepts. Typed so callers can say why, not just "failed". */
+export class WorkspaceTooLargeError extends Error {
+  readonly code = 'WORKSPACE_TOO_LARGE';
+  constructor(readonly bytes: number, readonly limit: number) {
+    super(`Workspace is ${bytes} bytes; the registry accepts at most ${limit} bytes.`);
+  }
+}
+
 export class WorkspaceRegistry {
   readonly root: string;
   private readonly maxRecords: number;
@@ -257,7 +265,7 @@ export class WorkspaceRegistry {
   private assertWorkspaceSize(workspace: unknown): void {
     const bytes = Buffer.byteLength(JSON.stringify(workspace), 'utf8');
     if (bytes > this.maxWorkspaceBytes) {
-      throw new Error(`Workspace exceeds the ${this.maxWorkspaceBytes}-byte registry limit.`);
+      throw new WorkspaceTooLargeError(bytes, this.maxWorkspaceBytes);
     }
   }
 
@@ -1123,6 +1131,16 @@ export function runWorkspaceRegistrySelftest(): {
     let oversizedRejected = false;
     try { new WorkspaceRegistry({ root: path.join(root, 'oversized'), defaultWorkspace: { ...legacy, description: 'x'.repeat(4096) } as ModWorkspace, maxWorkspaceBytes: 100, randomHex }); } catch { oversizedRejected = true; }
     ok('payload_cap_rejected', oversizedRejected);
+    // Reload-from-disk on a large mod once surfaced only "Workspace receipt transaction failed." (0.0.98, 16 MiB cap).
+    // The commit must refuse with a typed, explainable error and leave the stored record untouched.
+    const tooLargeTarget = registry.list()[0];
+    const tooLargeBefore = registry.lookup(tooLargeTarget.workspaceId);
+    let tooLargeError: unknown;
+    try { registry.commit(tooLargeTarget.workspaceId, { ...legacy, description: 'x'.repeat(4096) } as ModWorkspace, 'selftest'); } catch (error) { tooLargeError = error; }
+    const tooLargeAfter = registry.lookup(tooLargeTarget.workspaceId);
+    ok('oversized_commit_is_typed_and_leaves_record_unchanged',
+      tooLargeError instanceof WorkspaceTooLargeError && (tooLargeError as WorkspaceTooLargeError).code === 'WORKSPACE_TOO_LARGE'
+      && tooLargeBefore.ok && tooLargeAfter.ok && tooLargeBefore.record.version === tooLargeAfter.record.version);
     const corruptRoot = path.join(root, 'corrupt');
     fs.mkdirSync(corruptRoot, { recursive: true });
     fs.writeFileSync(path.join(corruptRoot, INDEX_FILE), '{nope', 'utf8');
