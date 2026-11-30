@@ -40,6 +40,8 @@ const L = (id: string, s: string, sp: string, t: string, tp: string): MDLink =>
   ({ id, sourceNodeId: s, sourcePortId: sp, targetNodeId: t, targetPortId: tp });
 
 /** MD string literal — single quotes, with embedded quotes stripped (safe by construction). */
+/** Plain text for generator fields that add their own quotes (show_help custom). */
+const plain = (s: string) => String(s).replace(/'/g, '');
 const lit = (s: string) => `'${String(s).replace(/'/g, '')}'`;
 const num = (s: string, fallback: number) => {
   const n = Number(String(s).trim());
@@ -67,7 +69,7 @@ export const MOD_RECIPES: ModRecipe[] = [
           N('bev', 'event', 'event_object_destroyed', 80, 300, { object: 'player.target' }),
           N('bif', 'action', 'do_if', 440, 80, { value: `event.object.owner == faction.${fac}` }),
           N('brew', 'action', 'reward_player', 780, 60, { money: credits }),
-          N('bmsg', 'action', 'show_help', 1120, 60, { text: lit(a.notice || 'Bounty collected!'), duration: 5 }),
+          N('bmsg', 'action', 'show_help', 1120, 60, { text: plain(a.notice || 'Bounty collected!'), duration: 5 }),
         ],
         links: [
           L('l1', 'bk', 'out_cond', 'bev', 'in_cond'),
@@ -93,10 +95,10 @@ export const MOD_RECIPES: ModRecipe[] = [
         nodes: [
           N('tb', 'cue', 'cue', 80, 80, { name: 'Reminder_Boot', namespace: 'this' }),
           N('tev', 'event', 'event_game_started', 80, 300, {}),
-          N('tmsg0', 'action', 'show_help', 440, 60, { text: lit(a.text || 'Reminder armed.'), duration: 6 }),
+          N('tmsg0', 'action', 'show_help', 440, 60, { text: plain(a.text || 'Reminder armed.'), duration: 6 }),
           N('tloop', 'cue', 'cue', 80, 520, { name: 'Reminder_Tick', instantiate: 'true', namespace: 'this', checkinterval: `${mins}min` }),
           N('tchk', 'condition', 'check_value', 80, 740, { value: 'true' }),
-          N('tmsg', 'action', 'show_help', 440, 520, { text: lit(a.text || 'Reminder.'), duration: 6 }),
+          N('tmsg', 'action', 'show_help', 440, 520, { text: plain(a.text || 'Reminder.'), duration: 6 }),
           N('trst', 'action', 'reset_cue', 780, 520, { cue: 'this' }),
         ],
         links: [
@@ -183,6 +185,10 @@ export function runModRecipesSelftest(): {
   const xml = generateMDXML(bounty);
   ok('answers reach the XML (faction)', xml.includes('faction.khaak'), xml.match(/faction\.\w+/)?.[0]);
   ok('answers reach the XML (credits)', xml.includes('50000'));
+  // The generator adds the quotes around show_help text itself: passing an already quoted literal produced ''text''
+  // (an expression syntax error in X4). Fails on the old double-quoting.
+  const helpXml = generateMDXML(buildRecipeWorkspace('timed_message', { text: 'Time for a supply check.' }));
+  ok('show_help text is quoted exactly once', /custom="'Time for a supply check\.'"/.test(helpXml) && !helpXml.includes("custom=\"''"), helpXml.match(/custom="[^"]*"/)?.[0]);
   ok('escort count parameterizes node count',
     buildRecipeWorkspace('gamestart_patrol', { count: '4' }).nodes.filter(n => n.xmlTag === 'create_ship').length === 4);
   ok('count clamps to sane range',

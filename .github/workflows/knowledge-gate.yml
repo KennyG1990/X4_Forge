@@ -1,0 +1,76 @@
+name: Knowledge gate
+
+# Verifies "Knowledge candidate" issues (the intake form). It never runs the submitted code: the issue text is passed to a
+# trusted script from the default branch as data. It replies on the issue, sets a label, and for an accepted candidate opens
+# a pull request that adds (or replaces) one page under docs/knowledge/ for the owner to approve. See docs/KNOWLEDGE-WIKI.md.
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: knowledge-gate-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: contains(github.event.issue.labels.*.name, 'knowledge-candidate') && github.event.issue.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Collect prior verified candidates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue list --label knowledge-verified --state all --limit 300 --json author,body > "$RUNNER_TEMP/prior.json"
+      - name: Verify the candidate
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          PRIOR_JSON: ${{ runner.temp }}/prior.json
+          KNOWLEDGE_DENY_TERMS: ${{ vars.KNOWLEDGE_DENY_TERMS }}
+        run: npx tsx scripts/knowledge-gate.ts --out "$RUNNER_TEMP/result.json"
+      - name: Reply and label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          jq -r .comment "$RUNNER_TEMP/result.json" > "$RUNNER_TEMP/comment.md"
+          gh issue comment "$NUMBER" --edit-last -F "$RUNNER_TEMP/comment.md" || gh issue comment "$NUMBER" -F "$RUNNER_TEMP/comment.md"
+          label="$(jq -r '.labels[0]' "$RUNNER_TEMP/result.json")"
+          other="knowledge-verified"; [ "$label" = "knowledge-verified" ] && other="knowledge-rejected"
+          gh issue edit "$NUMBER" --add-label "$label" --remove-label "$other" || gh issue edit "$NUMBER" --add-label "$label"
+      - name: Open the pull request for an accepted candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          [ "$(jq -r .status "$RUNNER_TEMP/result.json")" = "accepted" ] || { echo "Nothing to publish."; exit 0; }
+          file="$(jq -r .page.fileName "$RUNNER_TEMP/result.json")"
+          case "$file" in (*[!a-z0-9.-]*|"") echo "Unsafe file name."; exit 1 ;; esac
+          branch="knowledge/issue-$NUMBER"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          jq -r .page.text "$RUNNER_TEMP/result.json" > "docs/knowledge/$file"
+          git add "docs/knowledge/$file"
+          if git diff --cached --quiet; then echo "No change to propose."; exit 0; fi
+          git commit -m "Knowledge candidate from issue #$NUMBER"
+          git push --force origin "$branch"
+          title="Knowledge: $(jq -r '.page.fileName' "$RUNNER_TEMP/result.json" | sed 's/\.md$//')"
+          body="Proposed by the knowledge gate from #$NUMBER after static checks (no code was run). Replacement: $(jq -r .replacement "$RUNNER_TEMP/result.json"). The owner reviews and runs the full validator locally before merging. Merging publishes the page to the wiki."
+          gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --title "$title" --body "$body" || gh pr edit "$branch" --body "$body" || echo "A pull request could not be created (the repository setting that lets Actions create pull requests may be off)."

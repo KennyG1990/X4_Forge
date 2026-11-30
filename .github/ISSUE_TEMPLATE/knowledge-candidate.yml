@@ -1,0 +1,93 @@
+name: Knowledge candidate
+description: Offer a proven snippet or method for the Forge knowledge wiki (opt-in, your own code, CC0)
+title: "[Knowledge]: "
+labels: ["knowledge-candidate"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This form is **public** and **opt-in**. Everything you type here is visible to everyone and, if accepted, is published
+        under CC0 (public domain). Share only code you wrote yourself. Remove mod names, ids, file paths, account names and any key
+        or token first. Nothing is uploaded by X4 Forge on its own; you decide to submit.
+
+        A check runs automatically and replies on this issue. It never runs your code. A maintainer approves the pull request
+        that publishes an accepted snippet. Replacing an existing page needs two independent proofs.
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Mission Director
+        - AI scripts
+        - XML patches
+        - Lua and UI
+        - Wares
+        - Jobs
+        - Reference
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Proof tier you are claiming
+      description: valid = passes the Forge validator. game-proven = you ran it in X4 and the debug log is clean. performance-measured = you also measured before and after.
+      options:
+        - valid
+        - game-proven
+        - performance-measured
+    validations:
+      required: true
+  - type: input
+    id: intent
+    attributes:
+      label: What does it do (one line)
+      description: For example, "Dispatch an order to an existing ship".
+    validations:
+      required: true
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Snippet
+      description: The code, as plain text. Use placeholders instead of your own names (for example $Ship, Demo).
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: anti_pattern
+    attributes:
+      label: Anti-pattern (what to avoid instead, optional)
+      render: text
+  - type: textarea
+    id: rationale
+    attributes:
+      label: Why it works, in plain words
+    validations:
+      required: true
+  - type: textarea
+    id: evidence_validation
+    attributes:
+      label: Validation result
+      description: Paste the Forge validation summary for the snippet (errors, warnings, validator version).
+    validations:
+      required: true
+  - type: textarea
+    id: evidence_game
+    attributes:
+      label: Game evidence (game-proven and performance-measured only)
+      description: "Write: session id (any unique label for your test run), debug log clean for this snippet: yes or no, and the marker lines you saw."
+  - type: textarea
+    id: evidence_metrics
+    attributes:
+      label: Before and after measurements (performance-measured only)
+      description: "Use these lines: before: pitfalls=N timers=N runtimeMs=N  and  after: pitfalls=N timers=N runtimeMs=N"
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmations
+      options:
+        - label: I wrote this snippet myself (or I may dedicate it) and I dedicate it to the public domain under CC0 1.0.
+          required: true
+        - label: It contains no mod names, ids, file paths, account names, keys or tokens.
+          required: true
+        - label: I understand this issue and my snippet are public.
+          required: true

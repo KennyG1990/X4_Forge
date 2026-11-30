@@ -57,7 +57,7 @@ export const MOD_PATTERNS: ModPattern[] = [
         N('grp', 'action', 'add_to_group', 440, 80, { groupname: '$Watched', object: 'player.ship' }),
         N('killed', 'cue', 'cue', 80, 520, { name: 'On_Group_Kill', instantiate: 'true', namespace: 'this' }),
         N('evk', 'event', 'event_object_destroyed', 80, 740, { group: '$Watched' }),
-        N('react', 'action', 'debug_text', 440, 520, { text: 'A watched ship died — event.object is the victim, event.param the killer.' }),
+        N('react', 'action', 'debug_text', 440, 520, { text: "'A watched ship died: event.object is the victim, event.param the killer.'" }),
       ],
       links: [
         L('l1', 'setup', 'out_cond', 'evs', 'in_cond'),
@@ -128,7 +128,7 @@ export const MOD_PATTERNS: ModPattern[] = [
         N('ev', 'event', 'event_game_started', 80, 300, {}),
         N('v1', 'action', 'set_value', 440, 60, { name: '$BothActive', exact: '($FactionA.isactive) and ($FactionB.isactive)' }),
         N('v2', 'action', 'set_value', 780, 60, { name: '$Bounded', exact: '($NewValue ge -25) and ($NewValue le 25)' }),
-        N('dbg', 'action', 'debug_text', 1120, 60, { text: 'Eligible only if $BothActive and $Bounded and neither faction is excluded.' }),
+        N('dbg', 'action', 'debug_text', 1120, 60, { text: "'Eligible only if $BothActive and $Bounded and neither faction is excluded.'" }),
       ],
       links: [
         L('l1', 'c', 'out_cond', 'ev', 'in_cond'),

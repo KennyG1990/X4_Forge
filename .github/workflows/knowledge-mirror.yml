@@ -1,0 +1,71 @@
+name: Knowledge mirror
+
+# Publishes the reviewed sources in docs/knowledge/ to the repository wiki (Home, _Sidebar.md, index.json and one page
+# per snippet). This workflow is the ONLY writer of the wiki; nobody edits it by hand. See docs/KNOWLEDGE-WIKI.md.
+#
+# It pushes with the automatic GITHUB_TOKEN (contents: write). If the wiki repository refuses that token, the step fails
+# with a clear message and the documented fallback is a repository deploy key stored as a secret by the owner.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/knowledge/**'
+      - 'shared/knowledgeSite.ts'
+      - 'shared/knowledgeWiki.ts'
+      - 'scripts/knowledge-build-site.ts'
+      - '.github/workflows/knowledge-mirror.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: knowledge-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Check the sources and the builder
+        run: |
+          npx tsx scripts/knowledge-site.selftest.ts
+          npx tsx scripts/knowledge-gate.ts --selftest
+      - name: Build the wiki files
+        env:
+          KNOWLEDGE_DENY_TERMS: ${{ vars.KNOWLEDGE_DENY_TERMS }}
+        run: npx tsx scripts/knowledge-build-site.ts --out "$RUNNER_TEMP/site"
+      - name: Publish to the wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WIKI_URL: https://github.com/${{ github.repository }}.wiki.git
+        run: |
+          set -euo pipefail
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          if ! git -c http.extraheader="$auth" clone --depth 1 "$WIKI_URL" "$RUNNER_TEMP/wiki"; then
+            echo "::error::Could not clone the wiki repository. Is the wiki enabled and does it have its first page?"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP/wiki"
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -R "$RUNNER_TEMP/site/." .
+          git add -A
+          if git diff --cached --quiet; then
+            echo "The wiki is already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Publish knowledge pages from ${GITHUB_SHA::7}"
+          if ! git -c http.extraheader="$auth" push origin HEAD; then
+            echo "::error::The wiki refused the push with GITHUB_TOKEN. Fallback: add a deploy key with write access to the wiki repository as a secret and push with it (see docs/KNOWLEDGE-WIKI.md)."
+            exit 1
+          fi
+          echo "Published $(git rev-parse --short HEAD) to the wiki."
