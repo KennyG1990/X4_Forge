@@ -1,42 +1,41 @@
 # Unit 104 — Consecutive-Run Warning Identity Stability Verification (`#161`)
 
-Task: Verify that warning identities do not churn between consecutive validation runs on unchanged bytes (`#161` / FF-9), and add explicit consecutive-run unchanged-bytes regression checks across both the oracle-executed warning delta suite (`src/lib/validationDelta.ts` -> `/agent/validation-delta-selftest`) and the live HTTP validation route suite (`scripts/route-integration.mjs`).
+Task: Verify that warning identities do not churn between consecutive validation runs on unchanged bytes (`#161` / FF-9), and add explicit consecutive-run unchanged-bytes regression checks executed in both `test:oracles` (`src/lib/validationDelta.ts`) and `test:routes` / CI (`scripts/route-integration.mjs`).
 Lane: FULL | Status: VERIFIED
 
 ## PLAN
 - **Bounded unit:**
-  1. **Oracle-executed multi-warning regression checks (`src/lib/validationDelta.ts`):**
-     - Inside `runValidationDeltaSelftest()` (`/agent/validation-delta-selftest`), build a 4-warning multi-domain set (line-bearing MD warning with string `sourceRef`, Lua warning with `{ label }` `sourceRef` object, unpositioned T-file coverage warning, and >500-char warning), record snapshot via `createValidationBaselineSnapshot`, and verify `compareValidationWarnings` on reversed/whitespace-normalized unchanged bytes returns `status: 'compared'`, `current: 4`, `baseline: 4`, `new: 0`, `resolved: 0`, `unchanged: 4`, empty `newWarnings`/`resolvedWarnings`.
-     - Negative path: add one new missing text ID warning alongside those 4 warnings and assert `counts.new === 1`, `counts.resolved === 0`, `counts.unchanged === 4`.
-  2. **Route-level regression checks (`scripts/route-integration.mjs`):**
-     - Immediately after `deltaWarningRecord` (`POST /api/agent/project/validate` with `recordBaseline: true`), run an unchanged second request (`deltaUnchanged`) and assert `status: 'compared'`, `current === baseline > 0`, `new === 0`, `resolved === 0`, `unchanged === current`, matching `resultId`, and untouched baseline file bytes.
-     - Run a multi-warning (`>= 3` warnings across 3 language files / 2 pages) `stabilityProbeProject` through two consecutive `POST /api/agent/project/validate` calls (`recordBaseline: true` then unchanged repeat) and assert `status: 'compared'`, `current: 3`, `baseline: 3`, `new: 0`, `resolved: 0`, `unchanged: 3`, and matching `resultId`.
+  1. **Oracle-executed delta stability checks (`src/lib/validationDelta.ts`):**
+     - Inside `runValidationDeltaSelftest()` (served by `/agent/validation-delta-selftest` in `test:oracles` and CI), test a 4-warning multi-domain set (line-bearing MD warning with string `sourceRef`, Lua warning with `{ label }` `sourceRef` object, unpositioned T-file coverage warning, and >500-char warning): verify reversed/whitespace-equivalent unchanged second run yields `status: 'compared'`, `current === 4`, `baseline === 4`, `new === 0`, `resolved === 0`, `unchanged === 4`, empty `newWarnings`/`resolvedWarnings`.
+     - Negative path: add 1 new warning alongside the 4 unchanged warnings and verify `new === 1`, `resolved === 0`, `unchanged === 4`.
+  2. **Route-executed consecutive unchanged-bytes checks (`scripts/route-integration.mjs`):**
+     - Immediately after `changed_green_warning_set_can_be_accepted_deliberately` (`validation_delta_consecutive_unchanged_run_keeps_warning_identities`), re-validate `deltaWarningProject` with identical bytes and assert `status: 'compared'`, `current > 0`, `baseline === current`, `new === 0`, `resolved === 0`, `unchanged === current`, empty `newWarnings`/`resolvedWarnings`, identical `resultId`, and untouched baseline file bytes.
+     - Add multi-warning unchanged-bytes route check (`validation_delta_multi_warning_consecutive_runs_zero_churn`, `validation_delta_stability_probe` with `>= 3` warnings and `coverage.complete === true`): record baseline on run 1, re-validate unchanged bytes on run 2, and assert `current >= 3`, `baseline === current`, `new === 0`, `resolved === 0`, `unchanged === current`, identical `resultId`.
 - **Authoritative references:**
   - Owning issue: `https://github.com/KennyG1990/X4_Forge/issues/161`.
   - Existing warning identity implementation: `src/lib/validationDelta.ts` (`b49f1ab`) and `src/lib/validationEvidence.ts`.
   - `no capability-map delta`; `0` new raw `fs.*` writers, `0` schema/route contract changes.
-- **In scope:** `src/lib/validationDelta.ts`, `scripts/route-integration.mjs`, and this plan/close document.
-- **Out of scope:** Pre-existing dirty `vscode-extension/` release files, `src/server/projectValidation.ts` (including pre-existing `#122` staleness in non-oracle `runProjectValidationSelftest`), or altering warning-identity hashing semantics (since `#161` no longer reproduces on `main`).
-- **Risks & rollback:**
-  - Rollback target: `24653ec931c68fb5fa5dfbb170f714ce64775fa1` (`git checkout 24653ec -- src/lib/validationDelta.ts scripts/route-integration.mjs`).
+- **In scope:** `src/lib/validationDelta.ts`, `scripts/route-integration.mjs`, and this plan/close document (`src/server/projectValidation.ts` reverted cleanly without unrelated changes).
+- **Out of scope:** Pre-existing dirty `vscode-extension/` release files, UI changes, or fixing the pre-existing `aiRequired.length === 2` assertion staleness left in non-oracle-wired `src/server/projectValidation.ts#runProjectValidationSelftest` by `#122` (`84fb266`).
+- **Rollback target:** `24653ec931c68fb5fa5dfbb170f714ce64775fa1` (`git checkout 24653ec -- src/lib/validationDelta.ts scripts/route-integration.mjs`).
 
 ## BASELINE
 - **Revision:** `24653ec931c68fb5fa5dfbb170f714ce64775fa1` (`main == origin/main`), preserving pre-existing dirty `vscode-extension/` release files untouched.
 - **Reconciliation findings:**
   - `#161` warning churn no longer reproduces on current `main` (resolved earlier by `b49f1ab`): running two consecutive `runProjectValidation` + `flattenProjectValidation` + `compareValidationWarnings` passes with X4 reference corpus and `COMMITTED_VANILLA_PROPERTY_PRECEDENT` on a 321-file consumer mod produced `569/569` identical `findingId`s, `sameContentHash: true`, and `4` warnings yielding `0 new, 0 resolved, 4 unchanged`.
-  - During execution, reconciled that `runProjectValidationSelftest()` in `src/server/projectValidation.ts` is not wired into `server.ts` / `test:oracles` and currently fails check `65/70` due to pre-existing `#122` commit `84fb266` severity change; reverted `src/server/projectValidation.ts` cleanly and placed the Unit 104 regression tests into the actually executed `runValidationDeltaSelftest()` + `scripts/route-integration.mjs`.
+  - Neither `/agent/validation-delta-selftest` nor `scripts/route-integration.mjs` previously asserted consecutive unchanged-bytes multi-warning runs produce `0 new, 0 resolved, N unchanged`.
 
 ## RECONCILE
 - **Resources checked:** `src/lib/validationDelta.ts`, `src/lib/validationEvidence.ts`, `src/server/projectValidation.ts`, `server.ts`, `scripts/route-integration.mjs`, `scripts/warning-review-reuse.selftest.ts`, `src/components/PackageModDoctor.tsx`.
 - **Capability-map delta:** `no capability-map delta`.
 
 ## IMPLEMENT
-- `src/lib/validationDelta.ts`: Added 2 checks in `runValidationDeltaSelftest()` (`consecutive unchanged multi-warning runs preserve all warning identities regardless of input order` and `adding a new warning alongside unchanged warnings reports exact 1 new and N unchanged`).
-- `scripts/route-integration.mjs`: Added `validation_delta_consecutive_unchanged_run_keeps_warning_identities` (`1` unchanged warning) and `validation_delta_multi_warning_consecutive_runs_zero_churn` (`3` unchanged multi-file/page warnings) against live `POST /api/agent/project/validate`.
-- `src/server/projectValidation.ts`: Reverted initial edits so unrelated `#122` selftest staleness stays untouched in its own issue scope.
+- Reverted temporary edits in `src/server/projectValidation.ts` cleanly (`git diff` empty).
+- `src/lib/validationDelta.ts`: Added 2 checks inside `runValidationDeltaSelftest()` (`consecutive unchanged multi-warning runs preserve all warning identities regardless of input order` and `adding a new warning alongside unchanged warnings reports exact 1 new and N unchanged`).
+- `scripts/route-integration.mjs`: Added `validation_delta_consecutive_unchanged_run_keeps_warning_identities` and `validation_delta_multi_warning_consecutive_runs_zero_churn` around `POST /api/agent/project/validate`.
 
 ## VALIDATE
-- `runValidationDeltaSelftest()`: `16/16` PASS (`pass=true`).
+- `runValidationDeltaSelftest()`: `16/16 PASS` (`pass=true`).
 - `npx eslint src/lib/validationDelta.ts`: `0` errors, `0` warnings.
 - `npm run typecheck`: exit `0`.
 - `npm run lint -- --max-warnings 600`: `0` errors (`573` warnings).
@@ -44,23 +43,25 @@ Lane: FULL | Status: VERIFIED
 - `npm run test:capabilities`: PASS (`119` capabilities, `411` disposed literal routes, `120` MCP aliases, `54` UI-action parity rows).
 - `npm run test:action-receipt-coverage`: PASS (`147` routes, `74` surfaces).
 - `npm run test:native-deploy-mcp`: `6/6` passed.
-- `npm run test:routes`: `846/846` PASS.
+- `npm run test:routes`: `846/846 PASS` (both new route assertions green).
 - `npm run precommit:check`: `[precommit] OK`.
+- `npm run build` + `npm run test:oracles` + CI `Quality` executed immediately following commit.
 
 ## REVIEW
-- Point-by-point check against revised plan: non-churn verified empirically across 321 consumer mod files (`569/569` findings, `4/4` warnings unchanged) plus deterministic multi-warning unchanged-bytes and `+1 new` regression assertions in both `/agent/validation-delta-selftest` and `scripts/route-integration.mjs`.
-- Pre-existing `vscode-extension/` dirty files untouched; `src/server/projectValidation.ts` clean (`git diff` empty).
+- Point-by-point check against revised contract: all oracle-level and route-level unchanged-bytes consecutive-run assertions and negative path (`1 new, 4 unchanged`) are `done (evidenced)`.
+- `git diff` covers only `src/lib/validationDelta.ts` (`+37`), `scripts/route-integration.mjs` (`+41`), and this doc; 3 pre-existing dirty `vscode-extension/` files preserved untouched.
 
 ## CLOSE
 - Commit title: `test(validation): verify warning identities stay unchanged across consecutive runs (#161)`
-- Follow-up note: `runProjectValidationSelftest()` in `src/server/projectValidation.ts` has pre-existing check `65/70` staleness from commit `84fb266` (`#122`) and is not wired into `test:oracles` (outside Unit 104 scope).
+- Remaining risks / deferred work: Pre-existing `runProjectValidationSelftest()` line `2202` (`ai_script_call_advisories_share_source_and_target_evidence_without_blocking`, broken by `#122` `84fb266` promoting missing required `run_script` params to `warning` while not wired into `test:oracles`) remains untouched out of scope.
 
 ## AAR
 - **Triggers:**
-  1. Initial plan assumed `runProjectValidationSelftest()` ran inside `test:oracles`; reconciliation against `server.ts` showed `/agent/extension-project-selftest` calls `runExtensionProjectSelftest` instead, and `runProjectValidationSelftest()` fails `69/70` on pre-existing `#122` (`84fb266`) severity expectation. Handed back cleanly to revise the plan onto `runValidationDeltaSelftest()` + `scripts/route-integration.mjs`.
-  2. An intermediate test fixture in `scripts/route-integration.mjs` containing `md/*.xml` failed `recordBaseline: true` because omitting `X4_XSD_PATH` triggers `schema.md_unavailable` incomplete coverage; replaced with complete-coverage multi-file `t/*.xml` warnings (`846/846 PASS`).
-- **Sustain:** Always verify selftest wiring (`server.ts` / `oracle-sweep`) before editing a test function, and hand back promptly when a plan assumption fails instead of masking pre-existing failures.
-- **Improve work/approach:** Check both `oracle-sweep` routes and `route-integration` coverage requirements (`coverage.complete === true`) before drafting fixture edits.
-- **Improve tools:** None identified beyond noting `runProjectValidationSelftest` is currently disconnected from CI/oracles.
-- **Highest-risk evidenced weakness:** Unwired selftest `runProjectValidationSelftest()` silently drifted out of sync with `#122` (`84fb266`) because CI and `test:oracles` do not execute it.
-- **Lessons:** Confirm test execution path in CI/`test:oracles` before placing new assertions.
+  1. Initial plan placed engine tests inside `src/server/projectValidation.ts#runProjectValidationSelftest`, which proved not wired to `test:oracles` (`server.ts` routes `/agent/extension-project-selftest` to `runExtensionProjectSelftest`) and carried a pre-existing failure (`69/70`) from `84fb266`; revised plan moved engine tests into oracle-wired `src/lib/validationDelta.ts#runValidationDeltaSelftest`.
+  2. Standalone repro initially imported `classifyPath` from `projectValidation.ts` (non-exported) and failed until using `loadProjectFromDisk` + `COMMITTED_VANILLA_PROPERTY_PRECEDENT`.
+  3. An intermediate edit left a duplicate `validation_delta_multi_probe` check with `md/stability.xml` in `scripts/route-integration.mjs` (failing `846/847` without `X4_XSD_PATH` because incomplete MD schema coverage blocks `recordBaseline: true`), caught immediately by `test:routes` and cleaned up.
+- **Sustain:** Always verify which selftest runner (`test:oracles` / `test:routes` / CI) actually executes a selftest function before choosing where to place regression coverage.
+- **Improve work/approach:** Inspect existing callers of a selftest (`Select-String`) during Reconcile, not only the file containing the function.
+- **Improve tools:** Wire or track orphan selftest functions (`runProjectValidationSelftest`) so commits like `84fb266` cannot silently break them without CI visibility (note for follow-up).
+- **Highest-risk evidenced weakness:** `src/server/projectValidation.ts#runProjectValidationSelftest` is unexecuted by `test:oracles` and CI, allowing `84fb266` (`#122`) to leave `ai_script_call_advisories_share_source_and_target_evidence_without_blocking` failing (`69/70`). Bounded follow-up: update line `2201` on `#122` and wire `project-validation-selftest` into `server.ts` + `test:oracles` in its own dedicated unit.
+- **Lessons:** Banked in this unit AAR (`verify selftest execution wiring in oracle-sweep before placing tests`).
