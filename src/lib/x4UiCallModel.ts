@@ -727,6 +727,19 @@ export interface X4UiVerificationGap {
   source: X4UiSourceLocation;
 }
 
+export interface X4UiButtonIconCallRecord {
+  readonly kind: 'setIcon' | 'setIcon2' | 'createButtonIcon';
+  readonly source: X4UiSourceLocation;
+  readonly sourceOrder: number;
+  readonly icon?: X4UiValue;
+  readonly options?: X4UiValue;
+  readonly optionsUnresolved?: boolean;
+  readonly width?: X4UiValue;
+  readonly height?: X4UiValue;
+  readonly scaling?: X4UiValue;
+  readonly context: X4UiFunctionContext;
+}
+
 export interface X4UiCallModel {
   file: X4UiLuaFileInput;
   parsed: boolean;
@@ -742,6 +755,8 @@ export interface X4UiCallModel {
   helperReceiverAliases: readonly X4UiHelperReceiverAliasFact[];
   /** Frozen, serializable source-only color evidence keyed by call/property provenance. */
   colorExpressions: readonly X4UiCallColorExpression[];
+  /** Source-located button icon setters (`:setIcon`/`:setIcon2` on buttons and `Helper.createButtonIcon`) for border-shrink checks. */
+  readonly buttonIconCalls: readonly X4UiButtonIconCallRecord[];
   /** All relevant records, sorted by source order. */
   records: X4UiRelevantRecord[];
   verificationGaps: X4UiVerificationGap[];
@@ -1054,6 +1069,7 @@ class X4UiCallModelBuilder {
   private readonly localInvocations: X4UiLocalFunctionInvocation[] = [];
   private readonly helperReceiverAliases: X4UiHelperReceiverAliasFact[] = [];
   private readonly colorExpressions: X4UiCallColorExpression[] = [];
+  private readonly buttonIconCalls: X4UiButtonIconCallRecord[] = [];
   private readonly controlFlowMutationStates: ControlFlowMutationState[] = [];
   private readonly processedProtectedCallbacks = new Set<string>();
   private nextObjectId = 1;
@@ -1153,6 +1169,8 @@ class X4UiCallModelBuilder {
       localInvocations: freezeDeepFact(localInvocations),
       helperReceiverAliases: freezeDeepFact(helperReceiverAliases),
       colorExpressions: freezeDeepFact(colorExpressions),
+      buttonIconCalls: freezeDeepFact([...this.buttonIconCalls].sort((left, right) =>
+        left.sourceOrder - right.sourceOrder || left.kind.localeCompare(right.kind))),
       records,
       verificationGaps: this.gaps,
       verificationGapsTruncated: this.gapsTruncated
@@ -3267,7 +3285,55 @@ class X4UiCallModelBuilder {
       && SELF_RETURNING_BUTTON_METHODS.has(shape.name)
       && receiver?.object?.reference.kind === 'cell'
       && receiver.object.cellKind === 'button') {
+      const iconArg = args[0]?.publicValue;
+      const optionsArg = args[1];
+      const hasOptions = Boolean(optionsArg && !(optionsArg.publicValue.status === 'static' && optionsArg.publicValue.type === 'nil'));
+      const optionsUnresolved = hasOptions && (
+        optionsArg!.publicValue.status !== 'static'
+        || !optionsArg!.object
+        || this.hasUnresolvedProperties(optionsArg)
+      );
+      const optionFields = hasOptions && !optionsUnresolved ? optionsArg?.object?.fields : undefined;
+      this.buttonIconCalls.push({
+        kind: shape.name as 'setIcon' | 'setIcon2',
+        source: this.location(node),
+        sourceOrder: this.sourceOffset(node),
+        ...(iconArg ? { icon: iconArg } : {}),
+        ...(hasOptions && optionsArg ? { options: optionsArg.publicValue } : {}),
+        ...(optionsUnresolved ? { optionsUnresolved: true } : {}),
+        ...(optionFields?.has('width') ? { width: optionFields.get('width')!.publicValue } : {}),
+        ...(optionFields?.has('height') ? { height: optionFields.get('height')!.publicValue } : {}),
+        ...(optionFields?.has('scaling') ? { scaling: optionFields.get('scaling')!.publicValue } : {}),
+        context: {
+          ...context,
+          branchPath: [...context.branchPath],
+          loopPath: [...context.loopPath],
+        },
+      });
       return this.referenceValue(receiver.object, node, receiver.publicValue.status);
+    }
+
+    if (shape.method === '.'
+      && shape.name === 'createButtonIcon'
+      && receiver?.publicValue.status === 'static'
+      && receiver.publicValue.reference?.kind === 'global'
+      && receiver.publicValue.reference.path === 'Helper') {
+      const iconArg = args[0]?.publicValue;
+      const widthArg = args[6]?.publicValue;
+      const heightArg = args[7]?.publicValue;
+      this.buttonIconCalls.push({
+        kind: 'createButtonIcon',
+        source: this.location(node),
+        sourceOrder: this.sourceOffset(node),
+        ...(iconArg ? { icon: iconArg } : {}),
+        ...(widthArg ? { width: widthArg } : {}),
+        ...(heightArg ? { height: heightArg } : {}),
+        context: {
+          ...context,
+          branchPath: [...context.branchPath],
+          loopPath: [...context.loopPath],
+        },
+      });
     }
 
     const numericMathFunction = this.exactNumericMathFunction(node, shape);

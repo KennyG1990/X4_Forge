@@ -34,6 +34,7 @@ export const X4_UI_LINT_RULES = {
   fontScale: 'x4-ui.font-scale',
   renderedNonAscii: 'x4-ui.rendered-non-ascii',
   buttonTextComplexProperty: 'x4-ui.button-text-complex-property',
+  buttonIconBorderShrink: 'x4-ui.button-icon-border-shrink',
   rowHeightBudget: 'x4-ui.row-height-budget',
   tableHeightBudget: 'x4-ui.table-height-budget',
   editBoxHeightMinimum: 'x4-ui.editbox-height-minimum',
@@ -156,6 +157,7 @@ interface FindingInput {
 
 const RENDERED_CALLS = new Set(['setText', 'setText2', 'createText', 'createEditBox']);
 const EDITBOX_MIN_HEIGHT = 23;
+const BUTTON_ICON_BORDER_SHRINK = 4; // 2 * Helper.configButtonBorderSize (X4 9.00 helper.lua:561, 2233-2234, 3646-3647)
 
 function normalizeName(name: string): string {
   return name.replace(/[-_\s]/g, '').toLowerCase();
@@ -431,6 +433,7 @@ class X4UiLintEvaluator {
     this.checkColspans();
     this.checkFontsAndRenderedText();
     this.checkButtonTextComplexProperties();
+    this.checkButtonIconBorderShrink();
     this.checkEditBoxHeights();
     this.checkRowHeightBudgets();
     this.checkInlineDisplay();
@@ -518,6 +521,134 @@ class X4UiLintEvaluator {
           evidenceBoundary: 'Only an exact text/text2 key with a statically proven scalar value on a tracked X4 button-cell call is rejected. Dynamic options and other descriptor shapes are not proven safe by this rule.',
           nextAction: `Remove ${property.name} from createButton options and chain :${setter}(value, properties) onto the returned button.`,
         });
+      }
+    }
+  }
+
+  private checkButtonIconBorderShrink(): void {
+    // X4 9.00 helper.lua: createIconPropertyInfo (lines 3645-3647) and
+    // Helper.createButtonIcon (lines 2232-2234) subtract 2 * configButtonBorderSize
+    // (4 px) from width and height whenever border shrink is active. A shrunk
+    // icon size <= 0 px causes X4 to abort the whole frame.
+    const isAbsentOrNil = (val: X4UiValue | undefined): boolean =>
+      !val || (val.status === 'static' && val.type === 'nil');
+
+    const flagShrink = (
+      location: X4UiSourceLocation,
+      callerLabel: string,
+      axis: 'width' | 'height',
+      literalSize: number,
+      shrunkSize: number,
+      cause: string,
+      evidenceBoundary: string,
+    ): void => {
+      this.addFinding({
+        rule: X4_UI_LINT_RULES.buttonIconBorderShrink,
+        severity: 'error',
+        category: axis,
+        location,
+        message: `${callerLabel} icon ${axis} ${literalSize} px shrinks to ${shrunkSize} px after the 4 px button border (2 * Helper.configButtonBorderSize) and aborts the frame.`,
+        cause,
+        failureMode: 'createIconPropertyInfo / createButtonIcon subtracts 4 px from width and height, leaving a <= 0 px icon that fails descriptor validation and aborts the entire frame in X4.',
+        evidenceBoundary,
+        nextAction: `Increase icon ${axis} to at least ${BUTTON_ICON_BORDER_SHRINK + 1} px (desired inner size + 4 px), or leave both height/width omitted (0 px) to auto-fit the button.`,
+      });
+    };
+
+    const checkDimension = (
+      val: X4UiValue | undefined,
+      axis: 'width' | 'height',
+      callerLabel: string,
+      fallbackLocation: X4UiSourceLocation,
+      cause: string,
+      evidenceBoundary: string,
+    ): number | undefined => {
+      const num = staticNumber(val);
+      if (num === undefined) {
+        this.addValueGap(
+          axis,
+          val,
+          `${callerLabel} icon ${axis} is dynamic or non-literal; the 4 px button border shrink boundary is not statically verified`,
+          fallbackLocation,
+        );
+        return undefined;
+      }
+      const shrunk = helperRound(num) - BUTTON_ICON_BORDER_SHRINK;
+      if (shrunk <= 0) {
+        flagShrink(val?.location || fallbackLocation, callerLabel, axis, num, shrunk, cause, evidenceBoundary);
+      }
+      return num;
+    };
+
+    for (const call of this.model.buttonIconCalls || []) {
+      if (call.context.reachability === 'unreachable') continue;
+      if (staticString(call.icon) === '') continue;
+
+      if (call.kind === 'createButtonIcon') {
+        const wVal = call.width;
+        const hVal = call.height;
+        if (isAbsentOrNil(wVal) || isAbsentOrNil(hVal)) continue;
+        const cause = 'Helper.createButtonIcon checks `if width and height` and subtracts 2 * Helper.configButtonBorderSize (4 px) from both.';
+        const boundary = 'Applies only when both width and height are non-nil arguments to Helper.createButtonIcon; non-literal sizes remain verification gaps.';
+        checkDimension(wVal, 'width', 'Helper.createButtonIcon', call.source, cause, boundary);
+        checkDimension(hVal, 'height', 'Helper.createButtonIcon', call.source, cause, boundary);
+        continue;
+      }
+
+      const callerLabel = `button:${call.kind}`;
+      if (isAbsentOrNil(call.options)) continue;
+      if (call.optionsUnresolved) {
+        this.addValueGap(
+          'height',
+          call.options,
+          `${callerLabel} icon dimensions are not statically verified because its properties table is dynamic, mutated, or unknown`,
+          call.source,
+        );
+        continue;
+      }
+
+      const hVal = call.height;
+      const wVal = call.width;
+      if (isAbsentOrNil(hVal)) continue;
+
+      const hNum = staticNumber(hVal);
+      if (hNum === undefined) {
+        this.addValueGap(
+          'height',
+          hVal,
+          `${callerLabel} icon height is dynamic or non-literal; the 4 px button border shrink boundary is not statically verified`,
+          call.source,
+        );
+        if (!isAbsentOrNil(wVal) && staticNumber(wVal) === undefined) {
+          this.addValueGap(
+            'width',
+            wVal,
+            `${callerLabel} icon width is dynamic or non-literal; the 4 px button border shrink boundary is not statically verified`,
+            call.source,
+          );
+        }
+        continue;
+      }
+      if (helperRound(hNum) === 0) continue;
+
+      const cause = 'button createIconPropertyInfo runs with nodefaultoffset = false whenever rounded height ~= 0, subtracting 2 * Helper.configButtonBorderSize (4 px) from both width and height.';
+      const boundary = 'Applies only to tracked button cells whose static height ~= 0 triggers border shrink; non-literal dimensions or unresolved option tables remain verification gaps.';
+      const shrunkH = helperRound(hNum) - BUTTON_ICON_BORDER_SHRINK;
+      if (shrunkH <= 0) {
+        flagShrink(hVal?.location || call.source, callerLabel, 'height', hNum, shrunkH, cause, boundary);
+      }
+      if (isAbsentOrNil(wVal)) {
+        flagShrink(
+          call.source,
+          callerLabel,
+          'width',
+          0,
+          -BUTTON_ICON_BORDER_SHRINK,
+          `${callerLabel} sets non-zero height (${hNum} px) with width defaulting to 0 px; border shrink produces -4 px.`,
+          boundary,
+        );
+      } else {
+        checkDimension(wVal, 'width', callerLabel, call.source, cause, boundary);
       }
     }
   }

@@ -1343,6 +1343,65 @@ export function runX4UiLintSelftest(): X4UiLintSelftestResult {
   check('repeated evaluation is byte-for-byte deterministic', JSON.stringify(repeatedA) === JSON.stringify(repeatedB), `${JSON.stringify(repeatedA)} !== ${JSON.stringify(repeatedB)}`);
   check('normal helper/table/menu shapes have no false fatal findings', !lint(CLEAN_MENU).hasErrors && !lint(CLEAN_MENU).hasWarnings, detail(lint(CLEAN_MENU)));
 
+  const buttonIconFrame = (stmt: string): X4UiLintResult => lint(baseFrame('2, { width = 100, height = 50, scaling = false }', [
+    'local row = table:addRow(nil, { borderBelow = false, scaling = false })',
+    stmt,
+  ].join('\n'), 100));
+
+  const iconFourPx = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon", { width = 4, height = 4 })');
+  const iconWidthThreePx = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon", { width = 3, height = 10 })');
+  const iconHeightFourPx = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon", { width = 10, height = 4 })');
+  const iconOmittedWidth = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon", { height = 10 })');
+  const icon2FourPx = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon2("icon", { width = 4, height = 4 })');
+  check('button icon 4 px flags both width and height shrink errors with coordinates',
+    iconFourPx.findings.filter(f => f.code === 'x4-ui.button-icon-border-shrink' && f.severity === 'error' && f.location.start.line === 5).length === 2,
+    detail(iconFourPx));
+  check('button icon width <= 4 px flags error', hasCode(iconWidthThreePx, 'x4-ui.button-icon-border-shrink', 'error'), detail(iconWidthThreePx));
+  check('button icon height <= 4 px flags error', hasCode(iconHeightFourPx, 'x4-ui.button-icon-border-shrink', 'error'), detail(iconHeightFourPx));
+  check('button icon non-zero height with omitted width (0 - 4 = -4) flags error', hasCode(iconOmittedWidth, 'x4-ui.button-icon-border-shrink', 'error'), detail(iconOmittedWidth));
+  check('button :setIcon2 4 px flags error', hasCode(icon2FourPx, 'x4-ui.button-icon-border-shrink', 'error'), detail(icon2FourPx));
+
+  const iconFivePx = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon", { width = 5, height = 5 })');
+  const iconAutoOmitted = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon")');
+  const iconZeroHeight = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon", { width = 0, height = 0 })');
+  const iconEmptyId = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("", { width = 4, height = 4 })');
+  check('button icon 5 px passes cleanly with zero errors and gaps', iconFivePx.status === 'clean' && !hasCode(iconFivePx, 'x4-ui.button-icon-border-shrink'), detail(iconFivePx));
+  check('button icon omitted options passes cleanly', iconAutoOmitted.status === 'clean', detail(iconAutoOmitted));
+  check('button icon explicit zero height passes cleanly', iconZeroHeight.status === 'clean', detail(iconZeroHeight));
+  check('button empty icon id skips shrink cleanly', iconEmptyId.status === 'clean', detail(iconEmptyId));
+
+  const iconDynBoth = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon", { width = w, height = h })');
+  const iconDynHeight = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon", { width = 10, height = h })');
+  const iconDynOpts = buttonIconFrame('row[1]:createButton({ width = 40, height = 20, scaling = false }):setIcon("icon", dynOpts)');
+  check('button icon non-literal sizes are unverifiable and not clean',
+    iconDynBoth.status === 'not-statically-verified' && !iconDynBoth.isStaticallyVerified && !hasCode(iconDynBoth, 'x4-ui.button-icon-border-shrink'),
+    detail(iconDynBoth));
+  check('button icon non-literal height is unverifiable and not clean',
+    iconDynHeight.status === 'not-statically-verified' && !iconDynHeight.isStaticallyVerified && !hasCode(iconDynHeight, 'x4-ui.button-icon-border-shrink'),
+    detail(iconDynHeight));
+  check('button icon dynamic options table is unverifiable and not clean',
+    iconDynOpts.status === 'not-statically-verified' && !iconDynOpts.isStaticallyVerified && !hasCode(iconDynOpts, 'x4-ui.button-icon-border-shrink'),
+    detail(iconDynOpts));
+
+  const legacyFour = lint('Helper.createButtonIcon("icon", nil, 255, 255, 255, 100, 4, 4)');
+  const legacyFive = lint('Helper.createButtonIcon("icon", nil, 255, 255, 255, 100, 5, 5)');
+  const legacyNil = lint('Helper.createButtonIcon("icon", nil, 255, 255, 255, 100, nil, nil)');
+  const legacyDyn = lint('Helper.createButtonIcon("icon", nil, 255, 255, 255, 100, w, 10)');
+  check('legacy createButtonIcon 4 px flags errors', legacyFour.findings.filter(f => f.code === 'x4-ui.button-icon-border-shrink' && f.severity === 'error').length === 2, detail(legacyFour));
+  check('legacy createButtonIcon 5 px passes cleanly', !hasCode(legacyFive, 'x4-ui.button-icon-border-shrink') && legacyFive.status === 'clean', detail(legacyFive));
+  check('legacy createButtonIcon nil sizes pass cleanly', !hasCode(legacyNil, 'x4-ui.button-icon-border-shrink') && legacyNil.status === 'clean', detail(legacyNil));
+  check('legacy createButtonIcon dynamic size is unverifiable and not clean', !legacyDyn.isStaticallyVerified && !hasCode(legacyDyn, 'x4-ui.button-icon-border-shrink'), detail(legacyDyn));
+
+  const unreachableIcon = buttonIconFrame('if false then row[1]:createButton({ width = 40, height = 20 }):setIcon("icon", { width = 4, height = 4 }) end');
+  const frameBorderIcon = lint([
+    'local menu = { name = "Main", layer = 1 }',
+    'local frame = Helper.createFrameHandle(menu, { width = 100, height = 100 })',
+    'frame.border:setIcon("icon", { width = 4, height = 4 })',
+    'frame:display()'
+  ].join('\n'));
+  check('unreachable button icon 4 px does not error', !hasCode(unreachableIcon, 'x4-ui.button-icon-border-shrink', 'error'), detail(unreachableIcon));
+  check('non-button frameborder setIcon does not trigger button border shrink error', !hasCode(frameBorderIcon, 'x4-ui.button-icon-border-shrink', 'error'), detail(frameBorderIcon));
+
   const passed = checks.filter(item => item.pass).length;
   const allPassed = passed === checks.length;
   return { allPassed, pass: allPassed, passed, total: checks.length, checks };

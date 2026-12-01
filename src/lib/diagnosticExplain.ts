@@ -108,6 +108,7 @@ const X4_UI_LAYOUT_RULE_CODES = new Set([
   'x4-ui.font-scale',
   'x4-ui.rendered-non-ascii',
   'x4-ui.button-text-complex-property',
+  'x4-ui.button-icon-border-shrink',
   'x4-ui.row-height-budget',
   'x4-ui.table-height-budget',
   'x4-ui.editbox-height-minimum',
