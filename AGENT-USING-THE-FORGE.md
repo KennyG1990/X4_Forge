@@ -15,9 +15,10 @@ debugging time.
 
 The Forge exposes a local HTTP API. Two moving parts, both of which bite:
 
-**Port drifts.** The sidecar takes a new port per launch. Do not hardcode it. Discover by probing a cached
-port, then common defaults, then `netstat` for listeners, validating each candidate against a cheap
-authenticated GET (`/api/reference/status`) rather than assuming the first open port is the Forge.
+**Port drifts and cold CI start (#163).** The sidecar takes an ephemeral loopback listener per launch. Do not hardcode it or scan arbitrary sockets with `netstat`. Instead:
+- **Discover a live IDE Forge:** read `~/.x4forge/latest.json` (`port`, `pid`, `startedAt`, `aliveAt`, `mode`) or run `node <extension>/out/mcp-bootstrap.js --resolve-json`, and confirm `GET /api/agent/schema` (`instance.pid` and fresh `instance.aliveAt`).
+- **One-shot headless start for CI/scripts (no IDE open):** run `node <extension>/out/mcp-bootstrap.js --exec <command> [args...]` (with `X4FORGE_STORAGE_DIR` pointing at the extension storage directory holding your pre-minted `x4fk_` key). It discovers a live instance or cold-bootstraps a supervised sidecar, injects `X4FORGE_URL`, and cleans up + removes `latest.json` on exit.
+- **Persistent headless serve for multi-step scripts:** run `node <extension>/out/mcp-bootstrap.js --headless --exit-on-stdin-eof`. It writes one readiness JSON line (`{ ok, baseUrl, source, instance, owned }`) to `stdout` and tears down cleanly on `SIGINT`/`SIGTERM` or `stdin` EOF. For pure offline checks with zero server needed, run `node dist/x4validate.cjs <mod-dir>`.
 
 **The token is a credential.** `.studio-api-token` goes stale on relaunch; the durable credential is the
 `x4fk_…` bearer key. **Never hardcode it in the mod repo.** A mod repo's `tools/` directory is mirrored into

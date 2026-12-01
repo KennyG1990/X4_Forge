@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { FORGE_CAPABILITIES, type ForgeCapabilityDescriptorV1 } from "../src/lib/forgeCapabilities";
 import { requiresExplicitCapabilityGrant } from "../src/lib/agentCapabilityAuthority";
-import { pruneDeadInstances } from "../src/lib/instanceDiscovery";
+import { inspectInstanceRecord, pruneDeadInstances } from "../src/lib/instanceDiscovery";
 import {
   discoverLiveForgeInstance,
   isPidAlive,
@@ -348,7 +348,180 @@ async function main(): Promise<void> {
     assert(!fs.existsSync(path.join(discDir, "latest.json")), "CLI --exec cold sidecar must remove latest.json on exit");
     recordPass("cli_exec_cold_bootstrap_and_reap");
 
-    console.log(`[mcp-cold-bootstrap-selftest] PASS (${checks.length}/7: ${checks.join(", ")})`);
+    // 7. Heartbeat (`aliveAt`) refreshes while running and `inspectInstanceRecord` detects stale vs dead
+    const hbSidecar = await spawnOwnedColdSidecar({
+      extensionRoot: EXT_ROOT,
+      forgeRoot: REPO_ROOT,
+      storageDir,
+      studioToken: seedToken,
+      homeDir: fakeHome,
+      env: {
+        ...process.env,
+        X4_FORGE_MODE: "sidecar",
+        X4FORGE_DISCOVERY_DIR: discDir,
+        X4_SOURCE_COORDINATION_DIR: coordDir,
+        X4FORGE_HEARTBEAT_INTERVAL_MS: "200",
+      },
+    });
+    try {
+      const schemaHb = await (await fetch(`${hbSidecar.baseUrl}/api/agent/schema`)).json();
+      assert(typeof schemaHb.instance?.aliveAt === "string" && Number.isFinite(Date.parse(schemaHb.instance.aliveAt)),
+        "Schema instance identity must expose aliveAt");
+      const firstRec = JSON.parse(fs.readFileSync(path.join(discDir, "latest.json"), "utf8"));
+      assert(typeof firstRec.aliveAt === "string", "latest.json must expose aliveAt");
+      const firstMs = Date.parse(firstRec.aliveAt);
+      let advanced = false;
+      for (let i = 0; i < 20; i++) {
+        await new Promise(r => setTimeout(r, 100));
+        const nextRec = JSON.parse(fs.readFileSync(path.join(discDir, "latest.json"), "utf8"));
+        if (Date.parse(nextRec.aliveAt) > firstMs) {
+          advanced = true;
+          const fresh = inspectInstanceRecord(nextRec, { nowMs: Date.parse(nextRec.aliveAt) + 100, staleAfterMs: 5_000 });
+          const stale = inspectInstanceRecord(nextRec, { nowMs: Date.parse(nextRec.aliveAt) + 20_000, staleAfterMs: 5_000 });
+          assert.equal(fresh.live && fresh.reason === "ok", true);
+          assert.equal(!stale.live && stale.reason === "stale_heartbeat", true);
+          break;
+        }
+      }
+      assert(advanced, "Expected latest.json aliveAt to advance across heartbeat interval");
+      recordPass("heartbeat_aliveAt_refreshes_and_stale_detected");
+
+      // 8. Abruptly killing the sidecar child triggers supervisor cleanup so discovery no longer reports it live
+      const killedPid = hbSidecar.supervisedPid;
+      const killedInstFile = path.join(discDir, "instances", `${killedPid}.json`);
+      assert(fs.existsSync(killedInstFile), "Expected instance file before SIGKILL");
+      process.kill(killedPid, "SIGKILL");
+      let supervisorDone = false;
+      for (let i = 0; i < 60; i++) {
+        if (hbSidecar.child.exitCode !== null || hbSidecar.child.signalCode !== null) {
+          supervisorDone = true;
+          break;
+        }
+        await new Promise(r => setTimeout(r, 50));
+      }
+      assert(supervisorDone, "Expected supervisor to exit promptly after child SIGKILL");
+      assert.equal(isPidAlive(killedPid), false);
+      assert(!fs.existsSync(path.join(discDir, "latest.json")), "SIGKILLed sidecar latest.json must be removed");
+      assert(!fs.existsSync(killedInstFile), "SIGKILLed sidecar instance file must be removed");
+      const afterKillDiscovery = await discoverLiveForgeInstance({
+        homeDir: fakeHome,
+        env: { X4FORGE_DISCOVERY_DIR: discDir },
+      });
+      assert.equal(afterKillDiscovery.ok, false, "Discovery must report no live instance after sidecar kill");
+      recordPass("kill_sidecar_cleans_discovery_immediately");
+    } finally {
+      await hbSidecar.stop();
+    }
+
+    // 9. Headless `--headless --exit-on-stdin-eof` start, live validate round trip (positive + negative), and EOF cleanup
+    const headlessStart = await new Promise<{
+      code: number | null;
+      ready: { ok?: boolean; baseUrl?: string; source?: string; instance?: { pid?: number; aliveAt?: string }; owned?: boolean };
+      validOk: boolean;
+      invalidOk: boolean;
+      validBody: unknown;
+      badBody: unknown;
+      stderr: string;
+    }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [BOOTSTRAP_JS, "--headless", "--exit-on-stdin-eof"],
+        {
+          cwd: EXT_ROOT,
+          env: {
+            ...process.env,
+            X4FORGE_URL: "auto",
+            X4FORGE_STORAGE_DIR: storageDir,
+            X4FORGE_FORGE_ROOT: REPO_ROOT,
+            X4FORGE_DISCOVERY_DIR: discDir,
+            X4_SOURCE_COORDINATION_DIR: coordDir,
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      );
+      let outBuf = "";
+      let errBuf = "";
+      let readyJson: { ok?: boolean; baseUrl?: string; source?: string; instance?: { pid?: number; aliveAt?: string }; owned?: boolean } = {};
+      let validOk = false;
+      let invalidOk = true;
+      let validBody: unknown = null;
+      let badBody: unknown = null;
+      let checked = false;
+
+      child.stderr.on("data", chunk => { errBuf += chunk.toString("utf8"); });
+      child.stdout.on("data", chunk => {
+        outBuf += chunk.toString("utf8");
+        const idx = outBuf.indexOf("\n");
+        if (idx < 0 || checked) return;
+        checked = true;
+        const firstLine = outBuf.slice(0, idx).trim();
+        void (async () => {
+          try {
+            readyJson = JSON.parse(firstLine);
+            const url = String(readyJson.baseUrl || "");
+            validBody = await (await fetch(`${url}/api/agent/project/validate/check`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${mintedToken}`,
+                "Content-Type": "application/json",
+                "x-workspace-id": boundWsId,
+              },
+              body: JSON.stringify({
+                project: {
+                  id: "headless_validate_ok",
+                  name: "Headless Validate OK",
+                  files: [
+                    { path: "content.xml", kind: "content", content: `<content id="headless_validate_ok" name="Headless OK" author="QA" version="100" save="0" date="2026-12-01" description="OK"/>` },
+                  ],
+                },
+              }),
+            })).json();
+            const validRes = validBody as { ok?: boolean; evidence?: { modErrorCount?: number } };
+            validOk = Boolean(validRes.ok) && Number(validRes.evidence?.modErrorCount ?? -1) === 0;
+
+            badBody = await (await fetch(`${url}/api/agent/project/validate/check`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${mintedToken}`,
+                "Content-Type": "application/json",
+                "x-workspace-id": boundWsId,
+              },
+              body: JSON.stringify({
+                project: {
+                  id: "headless_validate_bad",
+                  name: "Headless Validate Bad",
+                  files: [
+                    { path: "md/broken.xml", kind: "md", content: `<mdscript name="Broken"><cues><cue name="C"` },
+                  ],
+                },
+              }),
+            })).json();
+            invalidOk = Boolean((badBody as { ok?: boolean }).ok);
+          } finally {
+            child.stdin.end();
+          }
+        })().catch(err => {
+          child.stdin.end();
+          reject(err);
+        });
+      });
+
+      child.on("close", code => resolve({ code, ready: readyJson, validOk, invalidOk, validBody, badBody, stderr: errBuf }));
+    });
+    assert.equal(headlessStart.code, 0, `Headless serve exited with ${headlessStart.code}: ${headlessStart.stderr}`);
+    assert.equal(headlessStart.ready.ok, true);
+    assert.equal(headlessStart.ready.owned, true);
+    assert(typeof headlessStart.ready.instance?.aliveAt === "string", "Headless serve ready payload must include aliveAt");
+    assert.equal(headlessStart.validOk, true, `Headless validate round trip must pass valid project: ${JSON.stringify(headlessStart.validBody)}`);
+    assert.equal(headlessStart.invalidOk, false, `Headless validate negative control must reject broken XML: ${JSON.stringify(headlessStart.badBody)}`);
+    const headlessPid = Number(headlessStart.ready.instance?.pid ?? 0);
+    assert(Number.isSafeInteger(headlessPid) && headlessPid > 0);
+    assert.equal(isPidAlive(headlessPid), false, "Headless sidecar PID must be reaped after stdin EOF");
+    assert(!fs.existsSync(path.join(discDir, "latest.json")), "Headless sidecar must remove latest.json on exit");
+    recordPass("headless_start_and_validate_roundtrip");
+
+    console.log(`[mcp-cold-bootstrap-selftest] PASS (${checks.length}/10: ${checks.join(", ")})`);
   } finally {
     clearInterval(keepAlive);
     if (savedDiscEnv === undefined) delete process.env.X4FORGE_DISCOVERY_DIR;

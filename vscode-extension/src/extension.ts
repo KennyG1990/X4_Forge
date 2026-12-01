@@ -3721,7 +3721,7 @@ async function saveSelectionToPatternLibrary(context: vscode.ExtensionContext): 
   }
 }
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   devReloadWatcher?.dispose();
   devReloadWatcher = undefined;
   try {
@@ -3729,5 +3729,16 @@ export function deactivate(): void {
     if (result?.ok && !result.status.collectionActive && !result.status.collectionCleanupUnconfirmed && !result.status.ownedTimerCount
       && !result.status.failedTimerCount && !result.status.eventLoopDelayMonitoring) nativePerformanceHost = undefined;
   } catch { /* retain uncertain owner rather than overwrite it */ }
+  const generation = backendStopGeneration;
   stopOwnedSidecar("extension deactivate");
+  try {
+    await Promise.race([
+      awaitManagedSidecarRetirement(generation),
+      new Promise<void>(resolve => setTimeout(resolve, 2_500)),
+    ]);
+  } catch { /* supervisor + OS job handle force cleanup */ }
+  try {
+    const { allowsDiscoveryForMode, pruneDeadInstances } = await import("../../src/lib/instanceDiscovery.js");
+    if (allowsDiscoveryForMode(process.env.X4_FORGE_MODE)) pruneDeadInstances();
+  } catch { /* best-effort deactivate discovery cleanup */ }
 }

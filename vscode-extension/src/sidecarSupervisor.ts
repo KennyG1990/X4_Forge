@@ -164,6 +164,26 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.once(signal, () => beginShutdown(`supervisor received ${signal}`, true));
 }
 
+type DiscoveryCleanupModule = {
+  pidAlive: (pid: number) => boolean;
+  unpublishInstance: (pid: number, mode?: string) => void;
+};
+let discoveryCleanupModule: DiscoveryCleanupModule | null = null;
+const discoveryCleanupReady: Promise<DiscoveryCleanupModule | null> = import('../../src/lib/instanceDiscovery.js')
+  .then(mod => {
+    discoveryCleanupModule = { pidAlive: mod.pidAlive, unpublishInstance: mod.unpublishInstance };
+    return discoveryCleanupModule;
+  })
+  .catch(() => null);
+
+function cleanupChildDiscovery(mod: DiscoveryCleanupModule | null = discoveryCleanupModule): void {
+  try {
+    if (mod && server.pid && !mod.pidAlive(server.pid)) {
+      mod.unpublishInstance(server.pid, process.env.X4_FORGE_MODE);
+    }
+  } catch { /* Startup pruning can recover stale records if cleanup fails. */ }
+}
+
 server.once('error', error => fail(`server spawn failed: ${error.message}`, 1));
 server.once('exit', async (code, signal) => {
   shuttingDown = true;
@@ -171,14 +191,9 @@ server.once('exit', async (code, signal) => {
   if (forceTimer) clearTimeout(forceTimer);
   if (failsafeTimer) clearTimeout(failsafeTimer);
   // Abrupt exit can skip the server's own cleanup. Leave a reused PID alone.
-  try {
-    const { pidAlive, unpublishInstance } = await import('../../src/lib/instanceDiscovery.js');
-    if (server.pid && !pidAlive(server.pid)) unpublishInstance(server.pid);
-  } catch {
-    console.warn('[sidecar-supervisor] Discovery cleanup unavailable. Startup pruning can recover stale records.');
-  }
+  cleanupChildDiscovery(discoveryCleanupModule ?? await discoveryCleanupReady);
   console.error(`[sidecar-supervisor] owned server exited (code=${code ?? 'null'}, signal=${signal ?? 'none'}).`);
   process.exit(code ?? (signal ? 1 : 0));
 });
 
-process.once('exit', () => { retireNativeRelay(); forceKillOwnedTree(server); });
+process.once('exit', () => { retireNativeRelay(); forceKillOwnedTree(server); cleanupChildDiscovery(); });

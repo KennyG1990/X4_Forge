@@ -30,8 +30,25 @@ export interface ProbeInstanceIdentity {
   port: number;
   pid: number;
   startedAt: string;
+  aliveAt?: string;
   mode: string;
   version?: string;
+}
+
+const DEFAULT_HEARTBEAT_STALE_MS = 45_000;
+
+export function isCandidateHeartbeatFresh(
+  rec: ProbeInstanceIdentity,
+  nowMs = Date.now(),
+  env: NodeJS.ProcessEnv = process.env,
+): { fresh: boolean; ageMs: number | null } {
+  const stamp = rec.aliveAt || rec.startedAt;
+  const parsed = Date.parse(stamp);
+  if (!Number.isFinite(parsed)) return { fresh: false, ageMs: null };
+  const rawLimit = Number(env.X4FORGE_HEARTBEAT_STALE_MS);
+  const staleMs = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.max(250, Math.floor(rawLimit)) : DEFAULT_HEARTBEAT_STALE_MS;
+  const ageMs = Math.max(0, nowMs - parsed);
+  return { fresh: ageMs <= staleMs, ageMs };
 }
 
 export type ProbeFailureCode =
@@ -147,6 +164,9 @@ function parseInstanceIdentity(raw: unknown): ProbeInstanceIdentity | null {
     port,
     pid,
     startedAt: rec.startedAt,
+    ...(typeof rec.aliveAt === "string" && rec.aliveAt.trim() && Number.isFinite(Date.parse(rec.aliveAt))
+      ? { aliveAt: rec.aliveAt.trim() }
+      : {}),
     mode: rec.mode.trim(),
     ...(typeof rec.version === "string" && rec.version.trim() ? { version: rec.version.trim() } : {}),
   };
@@ -304,7 +324,15 @@ export async function discoverLiveForgeInstance(
     }
   }
 
+  candidates.sort((a, b) => {
+    const aFresh = isCandidateHeartbeatFresh(a.rec, Date.now(), env).fresh ? 1 : 0;
+    const bFresh = isCandidateHeartbeatFresh(b.rec, Date.now(), env).fresh ? 1 : 0;
+    if (aFresh !== bFresh) return bFresh - aFresh;
+    return String(b.rec.aliveAt || b.rec.startedAt).localeCompare(String(a.rec.aliveAt || a.rec.startedAt));
+  });
+
   for (const item of candidates) {
+    const hb = isCandidateHeartbeatFresh(item.rec, Date.now(), env);
     const candidateUrl = `http://127.0.0.1:${item.rec.port}`;
     const probe = await probeForgeEndpoint(candidateUrl, {
       expectedPid: item.rec.pid,
@@ -321,10 +349,11 @@ export async function discoverLiveForgeInstance(
         rejected,
       };
     }
+    const staleNote = !hb.fresh && hb.ageMs !== null ? ` (aliveAt stale: ${Math.round(hb.ageMs / 1000)}s)` : "";
     rejected.push({
       candidate: `${candidateUrl} (pid ${item.rec.pid})`,
       code: probe.code,
-      detail: probe.detail,
+      detail: `${probe.detail}${staleNote}`,
     });
   }
 
@@ -619,10 +648,83 @@ function buildSanitizedCallerEnv(baseEnv: NodeJS.ProcessEnv, resolvedUrl: string
 async function runCliOrMcpMain(): Promise<void> {
   const args = process.argv.slice(2);
 
+  if (args[0] === "--help" || args[0] === "-h") {
+    process.stdout.write(
+      [
+        "X4 Forge MCP & Headless Bootstrap (out/mcp-bootstrap.js)",
+        "Usage:",
+        "  node out/mcp-bootstrap.js                         Start/proxy MCP stdio (auto-discover or cold-bootstrap sidecar)",
+        "  node out/mcp-bootstrap.js --resolve-json          Print live discovery result without cold bootstrap",
+        "  node out/mcp-bootstrap.js --exec <cmd> [args...]  Ensure live Forge, inject X4FORGE_URL, run command, then reap owned sidecar",
+        "  node out/mcp-bootstrap.js --headless [--exit-on-stdin-eof]",
+        "                                                    Ensure live Forge, print ready JSON line on stdout, keep running until SIGINT/SIGTERM or stdin EOF",
+        "",
+      ].join("\n"),
+    );
+    process.exitCode = 0;
+    return;
+  }
+
   if (args[0] === "--resolve-json") {
     const result = await resolveOrBootstrapForgeEndpoint({ allowColdBootstrap: false });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
     process.exitCode = result.ok ? 0 : 1;
+    return;
+  }
+
+  if (args[0] === "--headless" || args[0] === "--serve") {
+    const exitOnStdinEof = args.includes("--exit-on-stdin-eof");
+    const extRoot = path.resolve(__dirname, "..");
+    const resolved = await resolveOrBootstrapForgeEndpoint({
+      extensionRoot: extRoot,
+      allowColdBootstrap: true,
+    });
+    if (resolved.ok === false) {
+      process.stdout.write(`${JSON.stringify(resolved)}\n`);
+      process.stderr.write(`[mcp-bootstrap] ${resolved.code}: ${resolved.detail}\n`);
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(
+      `${JSON.stringify({
+        ok: true,
+        baseUrl: resolved.baseUrl,
+        source: resolved.source,
+        instance: resolved.instance,
+        owned: Boolean(resolved.ownedSidecar),
+      })}\n`,
+    );
+
+    await new Promise<void>(resolve => {
+      let settled = false;
+      const keepAlive = setInterval(() => {}, 10_000);
+      const finish = (code = 0) => {
+        if (settled) return;
+        settled = true;
+        clearInterval(keepAlive);
+        if (code !== 0) process.exitCode = code;
+        resolve();
+      };
+      for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+        process.once(sig, () => finish(0));
+      }
+      if (resolved.ownedSidecar) {
+        resolved.ownedSidecar.child.once("close", code => {
+          if (!settled) {
+            process.stderr.write(`[mcp-bootstrap] owned Forge sidecar exited unexpectedly (code=${code ?? "null"}).\n`);
+            finish(typeof code === "number" && code !== 0 ? code : 1);
+          }
+        });
+      }
+      if (exitOnStdinEof) {
+        process.stdin.once("end", () => finish(0));
+        process.stdin.once("close", () => finish(0));
+        process.stdin.resume();
+      }
+    });
+
+    await resolved.ownedSidecar?.stop();
+    if (exitOnStdinEof) process.stdin.destroy();
     return;
   }
 

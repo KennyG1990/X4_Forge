@@ -250,7 +250,7 @@ import {
   SCRIPT_PROPERTIES_FIXTURE, traceScriptPropertyExpression,
 } from "./src/lib/scriptProperties";
 import { lintMdExpressionRules } from "./src/lib/expressionAst";
-import { publishInstance, unpublishInstance, latestPath, runInstanceDiscoverySelftest } from "./src/lib/instanceDiscovery";
+import { publishInstance, startInstanceHeartbeat, unpublishInstance, latestPath, runInstanceDiscoverySelftest } from "./src/lib/instanceDiscovery";
 import { buildPlayerReadme, bumpVersion, runModDistributionSelftest, setContentVersion, verifyZipArchive } from "./src/lib/modDistribution";
 import {
   buildWorkshopCommand,
@@ -616,6 +616,7 @@ function publicForgeIdentity() {
     port: serverListenerPort,
     pid: process.pid,
     startedAt: SERVER_STARTED_AT,
+    aliveAt: new Date().toISOString(),
     mode: PUBLIC_INSTANCE_MODES.has(SERVER_INSTANCE_MODE) ? SERVER_INSTANCE_MODE : 'unknown',
     ...(SERVER_EXTENSION_VERSION && /^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(SERVER_EXTENSION_VERSION)
       ? { version: SERVER_EXTENSION_VERSION } : {}),
@@ -27658,7 +27659,13 @@ setupDevOrProd().then(() => {
       serverDiscoveryPublished = true;
       console.log(`[discovery] instance address published to ${published.latestFile}`);
     }
-    const releaseDiscovery = () => unpublishInstance(process.pid, SERVER_INSTANCE_MODE);
+    const stopDiscoveryHeartbeat = published
+      ? startInstanceHeartbeat(process.pid, { mode: SERVER_INSTANCE_MODE })
+      : () => {};
+    const releaseDiscovery = () => {
+      stopDiscoveryHeartbeat();
+      unpublishInstance(process.pid, SERVER_INSTANCE_MODE);
+    };
     const parentWatch = watchParentIpc(process.env, process, contract => {
       retireNativePerformanceBroker('disconnect');
       console.error(`[parent-liveness] supervisor reported extension parent loss; shutting down sidecar owned by parent pid ${contract.parentPid}.`);

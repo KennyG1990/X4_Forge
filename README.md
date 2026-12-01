@@ -351,6 +351,21 @@ npm run dev:api
 npm run dev:web
 ```
 
+### Headless CI and agent start
+
+When the IDE is closed, agents and CI jobs can bootstrap an owned supervised sidecar through the extension bootstrapper (`out/mcp-bootstrap.js`), or run offline validation directly:
+
+```powershell
+# Run one command with X4FORGE_URL auto-discovered or cold-bootstrapped, then reap cleanly on exit
+node vscode-extension/out/mcp-bootstrap.js --exec <command> [args...]
+
+# Start headless, emit readiness JSON ({ ok, baseUrl, instance }), and clean up on stdin EOF / SIGTERM
+node vscode-extension/out/mcp-bootstrap.js --headless --exit-on-stdin-eof
+
+# Standalone offline mod validation CLI
+npm run validate:mod -- "<mod-dir>"
+```
+
 ### Build the production application
 
 ```powershell
