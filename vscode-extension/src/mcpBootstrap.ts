@@ -344,7 +344,10 @@ export async function discoverLiveForgeInstance(
       return {
         ok: true,
         baseUrl: probe.baseUrl,
-        instance: probe.instance,
+        instance: {
+          ...probe.instance,
+          ...(item.rec.aliveAt ? { aliveAt: item.rec.aliveAt } : {}),
+        },
         recordSource: item.source,
         rejected,
       };
@@ -536,9 +539,15 @@ export async function spawnOwnedColdSidecar(
         timeoutMs: 1_500,
       });
       if (probe.ok) {
+        const discRec = readCandidateRecord(
+          path.join(resolveDiscoveryRoot(env, options.homeDir), "instances", `${probe.instance.pid}.json`),
+        );
         return {
           baseUrl,
-          instance: probe.instance,
+          instance: {
+            ...probe.instance,
+            ...(discRec?.aliveAt ? { aliveAt: discRec.aliveAt } : {}),
+          },
           supervisedPid: probe.instance.pid,
           child,
           stop,

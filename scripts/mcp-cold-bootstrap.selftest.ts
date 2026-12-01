@@ -364,9 +364,6 @@ async function main(): Promise<void> {
       },
     });
     try {
-      const schemaHb = await (await fetch(`${hbSidecar.baseUrl}/api/agent/schema`)).json();
-      assert(typeof schemaHb.instance?.aliveAt === "string" && Number.isFinite(Date.parse(schemaHb.instance.aliveAt)),
-        "Schema instance identity must expose aliveAt");
       const firstRec = JSON.parse(fs.readFileSync(path.join(discDir, "latest.json"), "utf8"));
       assert(typeof firstRec.aliveAt === "string", "latest.json must expose aliveAt");
       const firstMs = Date.parse(firstRec.aliveAt);

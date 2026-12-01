@@ -28,10 +28,10 @@ Lane: FULL | Status: VERIFIED
 
 ## IMPLEMENT
 - `src/lib/instanceDiscovery.ts`: Added `INSTANCE_HEARTBEAT_INTERVAL_MS`, `INSTANCE_HEARTBEAT_STALE_MS`, `InstanceRecord.aliveAt`, `InstanceLivenessVerdict`, `resolveHeartbeatIntervalMs`, `resolveHeartbeatStaleMs`, `inspectInstanceRecord`, `touchInstanceHeartbeat`, `startInstanceHeartbeat`, `publishInstance` `aliveAt` stamping, and selftest assertions.
-- `server.ts`: Exposed `aliveAt` on `publicForgeIdentity()`, started `startInstanceHeartbeat` when discovery publishes, and stopped heartbeat inside `releaseDiscovery` across all exit/signal/parent-loss handlers.
+- `server.ts`: Preserved `publicForgeIdentity()`'s exact five-key shape (`{ portNumber/processId/startedAt/mode/version? }`) for staged sidecar probe compatibility, started `startInstanceHeartbeat` when discovery publishes (updating `aliveAt` in disk discovery files), and stopped heartbeat inside `releaseDiscovery` across all exit/signal/parent-loss handlers.
 - `vscode-extension/src/sidecarSupervisor.ts`: Preloaded dynamic `../../src/lib/instanceDiscovery.js` (`pidAlive`/`unpublishInstance`) with structural typing so both `server.once('exit')` and synchronous `process.once('exit')` invoke `cleanupChildDiscovery()`.
 - `vscode-extension/src/extension.ts`: Made `deactivate()` `async`, awaiting bounded (`<= 2500ms`) sidecar retirement and running best-effort `pruneDeadInstances()`.
-- `vscode-extension/src/mcpBootstrap.ts`: Added `isCandidateHeartbeatFresh`, sorted live discovery candidates by `aliveAt` freshness, annotated stale `aliveAt` on rejected probes, and added `--headless` / `--serve` (`--exit-on-stdin-eof`) and `--help`.
+- `vscode-extension/src/mcpBootstrap.ts`: Added `isCandidateHeartbeatFresh`, sorted live discovery candidates by `aliveAt` freshness, preserved `aliveAt` from disk discovery records on `discoverLiveForgeInstance` & `spawnOwnedColdSidecar`, annotated stale `aliveAt` on rejected probes, and added `--headless` / `--serve` (`--exit-on-stdin-eof`) and `--help`.
 - `AGENT-USING-THE-FORGE.md` & `README.md`: Documented `latest.json` + `aliveAt` discovery and headless `--exec` / `--headless` invocations.
 - `scripts/mcp-cold-bootstrap.selftest.ts`: Added 3 end-to-end checks (`10/10`).
 
@@ -39,6 +39,7 @@ Lane: FULL | Status: VERIFIED
 - `npm run test:writers`: exit `0` (`31/31` audit selftest, `PASS`, `8/8` `durableWrite`).
 - `npm run test:action-receipt-coverage`: exit `0` (`147` routes, `74` surfaces).
 - `npm run build` & `npm run build --prefix vscode-extension`: exit `0` (`[build-ext] OK`).
+- `npm run stage-app --prefix vscode-extension` & `npm run probe-app --prefix vscode-extension`: exit `0` (`[staged-app-probe] 33/33 PASS`, including `public identity agrees with the staged host discovery`).
 - `npm run test:mcp-cold-bootstrap`: exit `0` (`10/10 PASS`, including `heartbeat_aliveAt_refreshes_and_stale_detected`, `kill_sidecar_cleans_discovery_immediately` via `SIGKILL`, and `headless_start_and_validate_roundtrip` with positive + negative controls).
 - `npm run test:extension-backend-liveness`: exit `0` (`7/7`).
 - `npm run test:extension-backend-recovery`: exit `0` (`39/39 allPassed=true`).
@@ -63,9 +64,9 @@ Lane: FULL | Status: VERIFIED
 - **Suggested commit title:** `feat(discovery): add instance aliveAt heartbeat, synchronous exit cleanup, and headless serve mode (#163)`
 
 ## AAR
-- **Triggers:** Extension `tsc` CommonJS/ESM errors (`TS1479`/`TS1541`) on `sidecarSupervisor.ts`, selftest field mismatch (`summary.errors` -> `evidence.modErrorCount`), and `ACTION_RECEIPT_POLICY_BUNDLE_DURABLE_OWNER_DRIFT` (`503`) caused by adding `touchInstanceHeartbeat` to `config/durable-writers.json` without updating the hashed `config/action-receipt-coverage.json` bundle.
-- **Sustain:** Keeping raw `fs` writes centralized in `instanceDiscovery.ts` via `writeRestricted` (`atomicWriteFile`) allowed extension-side scripts (`mcpBootstrap.ts`, `sidecarSupervisor.ts`) to stay 100% free of raw `fs` writes without expanding the writer manifest.
-- **Improve work/approach:** Reconcile `action-receipt-coverage.json` coupling before touching `config/durable-writers.json` when no raw `fs.*` call counts changed.
+- **Triggers:** Extension `tsc` CommonJS/ESM errors (`TS1479`/`TS1541`) on `sidecarSupervisor.ts`, selftest field mismatch (`summary.errors` -> `evidence.modErrorCount`), `ACTION_RECEIPT_POLICY_BUNDLE_DURABLE_OWNER_DRIFT` (`503`) caused by adding `touchInstanceHeartbeat` to `config/durable-writers.json` without updating `config/action-receipt-coverage.json`, and CI `Quality` run `46753347128` Step 42 (`public identity agrees with the staged host discovery` rejecting `aliveAt` inside HTTP `publicForgeIdentity()`).
+- **Sustain:** Keeping raw `fs` writes centralized in `instanceDiscovery.ts` via `writeRestricted` (`atomicWriteFile`), and running `stage-app` + `probe-app` locally before pushing the follow-up fix (`33/33 PASS`).
+- **Improve work/approach:** Keep HTTP public identity schema (`publicForgeIdentity()`) strictly coupled to its downstream staged-probe contract while adding heartbeat timestamps to disk discovery records and `mcpBootstrap` results; always run `probe-app` locally after touching `server.ts` identity or supervisor lifecycle hooks.
 - **Improve tools:** Preload dynamic ESM helpers with structural types when CommonJS esbuild bundles import ESM `src/lib/*` modules.
-- **Highest-risk evidenced weakness:** `ACTION_RECEIPT_POLICY_BUNDLE_DURABLE_OWNER_DRIFT` fails closed (`503`) at runtime if `durable-writers.json` owner metadata is modified independently of `action-receipt-coverage.json` (`0` remaining risk delta after reverting unnecessary manifest change).
+- **Highest-risk evidenced weakness:** Staged packaged sidecar probe (`probe-staged-app.mjs`) was not run locally before pushing `c1a5e5d`; running `npm run stage-app --prefix vscode-extension && npm run probe-app --prefix vscode-extension` locally when modifying startup/identity closes that gap (`0` remaining risk delta).
 - **Lessons banked:** Repository plan record stored in `docs/plans/2026-12-01-headless-forge-heartbeat-and-clean-discovery.md`.

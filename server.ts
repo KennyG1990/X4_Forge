@@ -616,7 +616,6 @@ function publicForgeIdentity() {
     port: serverListenerPort,
     pid: process.pid,
     startedAt: SERVER_STARTED_AT,
-    aliveAt: new Date().toISOString(),
     mode: PUBLIC_INSTANCE_MODES.has(SERVER_INSTANCE_MODE) ? SERVER_INSTANCE_MODE : 'unknown',
     ...(SERVER_EXTENSION_VERSION && /^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(SERVER_EXTENSION_VERSION)
       ? { version: SERVER_EXTENSION_VERSION } : {}),
