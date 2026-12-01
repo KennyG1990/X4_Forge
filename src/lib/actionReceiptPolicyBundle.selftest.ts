@@ -92,8 +92,8 @@ export function runActionReceiptPolicyBundleSelftest(): ActionReceiptPolicyBundl
   const positive = loadActionReceiptPolicyBundle();
   check(
     'bundled_policy_positive_counts',
-    positive.routeCount === 145 && positive.surfaceCount === 74
-      && positive.inventory.routes.length === 145
+    positive.routeCount === 147 && positive.surfaceCount === 74
+      && positive.inventory.routes.length === 147
       && positive.inventory.surfaces.length === 74,
     `routes=${positive.routeCount} surfaces=${positive.surfaceCount}`,
   );
@@ -181,7 +181,7 @@ export function runActionReceiptPolicyBundleSelftest(): ActionReceiptPolicyBundl
     later !== positive
       && JSON.stringify(later.manifest) === positiveManifestJson
       && JSON.stringify(later.inventory) === positiveInventoryJson
-      && later.routeCount === 145
+      && later.routeCount === 147
       && later.surfaceCount === 74
       && later.manifestSha256 === ACTION_RECEIPT_COVERAGE_REVIEWED_MANIFEST_SHA256,
   );

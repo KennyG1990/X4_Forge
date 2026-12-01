@@ -3510,6 +3510,54 @@
       ]
     },
     {
+      "routeKey": "POST /api/reference/evidence-pack",
+      "method": "POST",
+      "template": "/api/reference/evidence-pack",
+      "owner": "reference-corpus",
+      "resourceClass": "stateless-analysis",
+      "sourceRef": "config/forge-route-dispositions.json#/routes/POST ~1api~1reference~1evidence-pack",
+      "integrationBatch": "W3B0-internal",
+      "history": "none",
+      "capability": {
+        "kind": "reviewed-legacy",
+        "id": "POST /api/reference/evidence-pack",
+        "reviewRef": "docs/plans/2026-08-02-w3b0-action-receipt-coverage.md#review"
+      },
+      "semanticClass": "read-analysis-only",
+      "policy": "receipt-exempt",
+      "effects": [
+        "read",
+        "analyze"
+      ],
+      "authorityScopes": [
+        "global"
+      ]
+    },
+    {
+      "routeKey": "POST /api/reference/faction-matrix",
+      "method": "POST",
+      "template": "/api/reference/faction-matrix",
+      "owner": "reference-corpus",
+      "resourceClass": "stateless-analysis",
+      "sourceRef": "config/forge-route-dispositions.json#/routes/POST ~1api~1reference~1faction-matrix",
+      "integrationBatch": "W3B0-internal",
+      "history": "none",
+      "capability": {
+        "kind": "reviewed-legacy",
+        "id": "POST /api/reference/faction-matrix",
+        "reviewRef": "docs/plans/2026-08-02-w3b0-action-receipt-coverage.md#review"
+      },
+      "semanticClass": "read-analysis-only",
+      "policy": "receipt-exempt",
+      "effects": [
+        "read",
+        "analyze"
+      ],
+      "authorityScopes": [
+        "global"
+      ]
+    },
+    {
       "routeKey": "POST /api/reference/hover",
       "method": "POST",
       "template": "/api/reference/hover",

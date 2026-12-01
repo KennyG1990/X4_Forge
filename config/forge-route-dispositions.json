@@ -8,7 +8,9 @@
     "shared/aiScriptIdentity.ts",
     "shared/aiScriptNavigation.ts",
     "shared/contentManifestIdentity.ts",
+    "shared/evidencePack.ts",
     "shared/expressionChains.ts",
+    "shared/factionRelationMatrix.ts",
     "shared/forgePerformance.ts",
     "shared/forgePerformanceResources.ts",
     "shared/mdDeclarationResolution.ts",
@@ -4860,6 +4862,30 @@
       "workspaceMode": "none"
     },
     "POST /api/reference/complete": {
+      "disposition": "legacy-agent-api",
+      "owner": "reference-corpus",
+      "registrations": 1,
+      "agentScopes": [
+        "read",
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "stateless-analysis",
+      "workspaceMode": "optional"
+    },
+    "POST /api/reference/evidence-pack": {
+      "disposition": "legacy-agent-api",
+      "owner": "reference-corpus",
+      "registrations": 1,
+      "agentScopes": [
+        "read",
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "stateless-analysis",
+      "workspaceMode": "optional"
+    },
+    "POST /api/reference/faction-matrix": {
       "disposition": "legacy-agent-api",
       "owner": "reference-corpus",
       "registrations": 1,

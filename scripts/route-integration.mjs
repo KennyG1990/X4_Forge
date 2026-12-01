@@ -2146,6 +2146,26 @@ async function main() {
     JSON.stringify(readWorkspaceList.json || {}));
   const readReferenceCompletion = await req('POST', '/api/reference/complete', readKey, { path: 'md/w2a.xml', content: '', line: 0, column: 0 });
   ok('read_key_can_run_reviewed_deterministic_analysis', readReferenceCompletion.status === 200 && Array.isArray(readReferenceCompletion.json), `status=${readReferenceCompletion.status}`);
+  // #91 faction matrix and #88 evidence pack: pure, read-key analysis routes.
+  const matrixXml = '<factions><faction id="aaa"><relations><relation faction="bbb" relation="0.5"/></relations></faction><faction id="bbb"><relations><relation faction="aaa" relation="-0.25"/></relations></faction></factions>';
+  const matrixOk = await req('POST', '/api/reference/faction-matrix', readKey, { sources: [{ path: 'libraries/factions.xml', xml: matrixXml }] });
+  const matrixBad = await req('POST', '/api/reference/faction-matrix', readKey, { sources: [], extra: 1 });
+  ok('faction_matrix_route_returns_directional_cells_and_rejects_bad_input',
+    matrixOk.status === 200 && matrixOk.json?.matrix?.cells?.length === 2 && matrixOk.json.matrix.asymmetric?.length === 1
+      && matrixOk.json.matrix.coverage?.startingValuesOnly === true
+      && matrixBad.status === 400 && matrixBad.json?.code === 'CAPABILITY_INPUT_INVALID',
+    JSON.stringify({ status: matrixOk.status, bad: matrixBad.status }));
+  const packSecret = 'x4fk_' + 'a'.repeat(32);
+  const packOk = await req('POST', '/api/reference/evidence-pack', readKey, { forgeVersion: '0.0.0', reproSteps: 'opened the map; key ' + packSecret + ' at C:/Users/someone/mod' });
+  const packPreview = await req('POST', '/api/reference/evidence-pack', readKey, { forgeVersion: '0.0.0', preview: true });
+  const packBad = await req('POST', '/api/reference/evidence-pack', readKey, { gameLog: 5 });
+  const packZip = Buffer.from(packOk.json?.zipBase64 || '', 'base64').toString('latin1');
+  ok('evidence_pack_route_scrubs_secrets_previews_without_zip_and_rejects_bad_input',
+    packOk.status === 200 && packOk.json?.files?.includes('manifest.json') && packZip.length > 0
+      && !packZip.includes(packSecret) && !packZip.includes('someone')
+      && packPreview.status === 200 && packPreview.json?.preview === true && packPreview.json.zipBase64 === undefined
+      && packBad.status === 400 && packBad.json?.code === 'CAPABILITY_INPUT_INVALID',
+    JSON.stringify({ ok: packOk.status, files: packOk.json?.files, zipLen: packZip.length, secret: packZip.includes(packSecret), name: packZip.includes('someone'), preview: packPreview.status, previewFlag: packPreview.json?.preview, previewZip: packPreview.json?.zipBase64 === undefined, bad: packBad.status, badCode: packBad.json?.code }));
   const readHostFileDenied = await req('POST', '/api/agent/npc-identity-probe/correlate', readKey, {
     beforeSavePath: path.join(tmp, 'must-not-read-before.xml'),
     afterSavePath: path.join(tmp, 'must-not-read-after.xml'),

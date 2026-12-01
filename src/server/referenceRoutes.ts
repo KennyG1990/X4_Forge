@@ -35,6 +35,9 @@ import type { ModWorkspace } from '../types';
 import { completeXPath } from '../lib/xpathCompletion';
 import type { InstanceRecord } from '../lib/instanceDiscovery';
 import { parseEditorOrderFiles } from '../../shared/referenceEditorOrders';
+import os from 'node:os';
+import { buildFactionRelationMatrix, renderFactionMatrixMarkdown } from '../../shared/factionRelationMatrix';
+import { buildEvidencePack } from '../../shared/evidencePack';
 
 function errorText(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 function forceRefresh(req: Request): boolean { return /^(1|true|yes)$/i.test(String(req.query.refresh || '')); }
@@ -759,6 +762,59 @@ export function registerReferenceRoutes(
       });
       return res.json({ path: effective.relativePath, ...effectiveReferenceMetadata(effective), items });
     } catch (error) { return sendCorpusError(res, error); }
+  });
+
+  // #91: read-only directional faction starting-relations matrix. Pure: the caller supplies factions.xml text in load order.
+  app.post('/api/reference/faction-matrix', (req, res) => {
+    const bad = (error: string) => res.status(400).json({ code: 'CAPABILITY_INPUT_INVALID', error });
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return bad('faction.matrix requires a JSON object body.');
+    const body = req.body as Record<string, unknown>;
+    const unknown = Object.keys(body).filter(key => !['sources', 'markdown'].includes(key));
+    if (unknown.length) return bad(`faction.matrix does not accept: ${unknown.join(', ')}`);
+    if (!Array.isArray(body.sources) || body.sources.length < 1 || body.sources.length > 64) return bad('sources must be an array of 1 to 64 { path, xml } entries in load order.');
+    let total = 0;
+    const sources: Array<{ path: string; xml: string }> = [];
+    for (const entry of body.sources as unknown[]) {
+      const item = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {};
+      if (typeof item.path !== 'string' || !item.path.trim() || item.path.length > 1024 || typeof item.xml !== 'string') return bad('each source needs a path string and an xml string.');
+      total += item.xml.length;
+      if (total > 20_000_000) return bad('sources exceed 20 MB in total.');
+      sources.push({ path: item.path, xml: item.xml });
+    }
+    try {
+      const matrix = buildFactionRelationMatrix(sources);
+      return res.json(body.markdown === true ? { matrix, markdown: renderFactionMatrixMarkdown(matrix) } : { matrix });
+    } catch (error) { return res.status(422).json({ code: 'FACTION_MATRIX_FAILED', error: errorText(error) }); }
+  });
+
+  // #88: read-only local troubleshooting evidence pack. Pure: the caller supplies the text; nothing is read from disk or sent anywhere.
+  app.post('/api/reference/evidence-pack', (req, res) => {
+    const bad = (error: string) => res.status(400).json({ code: 'CAPABILITY_INPUT_INVALID', error });
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) return bad('evidence.pack requires a JSON object body.');
+    const body = req.body as Record<string, unknown>;
+    const textKeys = ['forgeVersion', 'x4Version', 'modId', 'modVersion', 'sourceHash', 'deployReceiptJson', 'diagnosticsJson', 'gameLog', 'logAnchor', 'reproSteps'];
+    const unknown = Object.keys(body).filter(key => !textKeys.includes(key) && key !== 'preview');
+    if (unknown.length) return bad(`evidence.pack does not accept: ${unknown.join(', ')}`);
+    let size = 0;
+    for (const key of textKeys) {
+      if (body[key] === undefined) continue;
+      if (typeof body[key] !== 'string') return bad(`${key} must be a string.`);
+      size += (body[key] as string).length;
+    }
+    if (size > 40_000_000) return bad('inputs exceed 40 MB in total.');
+    try {
+      let osUserName: string | undefined;
+      try { osUserName = os.userInfo().username; } catch { osUserName = undefined; }
+      const text = (key: string) => typeof body[key] === 'string' ? body[key] as string : undefined;
+      const pack = buildEvidencePack({
+        forgeVersion: text('forgeVersion') || 'unknown', x4Version: text('x4Version'), modId: text('modId'), modVersion: text('modVersion'),
+        sourceHash: text('sourceHash'), deployReceiptJson: text('deployReceiptJson'), diagnosticsJson: text('diagnosticsJson'),
+        gameLog: text('gameLog'), logAnchor: text('logAnchor'), reproSteps: text('reproSteps'), osUserName,
+      });
+      const files = pack.files.map(file => file.path);
+      if (body.preview === true) return res.json({ preview: true, files, unavailable: pack.unavailable });
+      return res.json({ files, unavailable: pack.unavailable, zipBase64: pack.zip.toString('base64'), zipBytes: pack.zip.length });
+    } catch (error) { return res.status(422).json({ code: 'EVIDENCE_PACK_REFUSED', error: errorText(error) }); }
   });
 
   app.post('/api/reference/simulate-diff', (req, res) => {
