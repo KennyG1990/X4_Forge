@@ -146,6 +146,7 @@
     "src/lib/packageStatus.ts",
     "src/lib/parentLiveness.ts",
     "src/lib/patchReadiness.ts",
+    "src/lib/pathCaseLint.ts",
     "src/lib/pathRoles.ts",
     "src/lib/patternLibrary.ts",
     "src/lib/platformRelease.ts",
@@ -2028,6 +2029,18 @@
       ],
       "resourceClass": "configured-root",
       "workspaceMode": "none"
+    },
+    "GET /api/agent/path-case-lint-selftest": {
+      "disposition": "public-selftest",
+      "owner": "runPathCaseLintSelftest",
+      "registrations": 1,
+      "agentScopes": [
+        "read",
+        "write",
+        "deploy"
+      ],
+      "resourceClass": "public",
+      "workspaceMode": "optional"
     },
     "GET /api/agent/path-roles-selftest": {
       "disposition": "public-selftest",

@@ -207,6 +207,7 @@ import { verifyProjectCheckWorkerRuntime } from './src/server/projectCheckWorker
 import { applyProjectCheckCoverage, buildValidationEvidence, decodeValidationSourceText, MD_INITIAL_STATE_COVERAGE_CHECK, parseValidationProject, readContentManifestIdentity, sourceInventoryGaps, ValidationInputError, type SkippedValidationFile, type ValidationSourceLocation } from './src/lib/validationEvidence';
 import { runX4UiIntegrationSelftest } from "./src/server/x4UiIntegration.selftest";
 import { buildRemediationCapsules, runAgentLoopSelftest, runRepairLoop, type LoopDiagnostic } from "./src/lib/agentLoop";
+import { runPathCaseLintSelftest } from "./src/lib/pathCaseLint";
 import { assessSourceSync, hashFolderFingerprint, isSourceFolderFingerprint, runCompileFidelitySelftest } from "./src/lib/compileFidelity";
 import { COMMITTED_VANILLA_PROPERTY_PRECEDENT, runVanillaPropertyPrecedentSelftest } from "./src/lib/vanillaPropertyPrecedent";
 
@@ -14948,6 +14949,7 @@ const SELFTESTS: Record<string, () => unknown> = {
   "tfile-lint-selftest": runTFileLintSelftest,
   "factions-lint-selftest": runFactionsLintSelftest,
   "god-lint-selftest": runGodLintSelftest,
+  "path-case-lint-selftest": runPathCaseLintSelftest,
   "bug-report-selftest": runBugReportSelftest,
   "api-failure-envelope-selftest": runApiFailureEnvelopeSelftest,
   "request-deadline-selftest": runRequestDeadlineSelftest,

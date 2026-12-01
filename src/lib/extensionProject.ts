@@ -40,7 +40,7 @@ export interface ExtensionProject {
 }
 
 export interface ProjectIssue {
-  code: 'missing_content_xml' | 'duplicate_path' | 'invalid_path' | 'kind_path_mismatch';
+  code: 'missing_content_xml' | 'duplicate_path' | 'case_collision_path' | 'invalid_path' | 'kind_path_mismatch';
   severity: 'error' | 'warning' | 'info';
   path?: string;
   detail: string;
@@ -108,9 +108,16 @@ export function validateProjectStructure(project: ExtensionProject): ProjectIssu
   }
 
   const seen = new Map<string, number>();
+  const foldedVariants = new Map<string, Set<string>>();
   for (const f of files) {
     const p = normPath(f.path);
     seen.set(p, (seen.get(p) || 0) + 1);
+    if (p) {
+      const folded = p.toLowerCase();
+      let set = foldedVariants.get(folded);
+      if (!set) { set = new Set(); foldedVariants.set(folded, set); }
+      set.add(p);
+    }
     if (p.includes(':') || p.split('/').includes('..') || p === '') {
       issues.push({ code: 'invalid_path', severity: 'error', path: f.path,
         detail: `Invalid extension-relative path "${f.path}".` });
@@ -124,6 +131,17 @@ export function validateProjectStructure(project: ExtensionProject): ProjectIssu
   for (const [p, n] of seen) {
     if (n > 1) issues.push({ code: 'duplicate_path', severity: 'error', path: p,
       detail: `Path "${p}" is claimed by ${n} files; X4 packages one file per path.` });
+  }
+  for (const variants of foldedVariants.values()) {
+    if (variants.size > 1) {
+      const sorted = [...variants].sort();
+      issues.push({
+        code: 'case_collision_path',
+        severity: 'error',
+        path: sorted[0],
+        detail: `Paths collide on case-insensitive filesystems: ${sorted.join(', ')}. Rename or remove conflicting case variants.`,
+      });
+    }
   }
   return issues;
 }
@@ -496,6 +514,30 @@ export function runExtensionProjectSelftest(): {
   // degrades safely
   ok('empty project degrades', indexCueReferences(createProject('e', 'E')).defined.length === 0
     && validateProjectStructure(createProject('e', 'E')).some(i => i.code === 'missing_content_xml'));
+
+  // case-folding duplicate path collisions (#168)
+  const caseCollisionIssues = validateProjectStructure({
+    id: 'cc',
+    name: 'CC',
+    files: [
+      { path: 'content.xml', kind: 'content', content: '<content id="cc"/>' },
+      { path: 'md/Main.xml', kind: 'md', content: '<mdscript name="Main"/>' },
+      { path: 'md/main.xml', kind: 'md', content: '<mdscript name="Main"/>' },
+    ],
+  });
+  ok('validateProjectStructure flags distinct case variants collapsing under case folding',
+    caseCollisionIssues.some(i => i.code === 'case_collision_path' && i.severity === 'error'));
+  const exactDupIssues = validateProjectStructure({
+    id: 'ed',
+    name: 'ED',
+    files: [
+      { path: 'content.xml', kind: 'content', content: '<content id="ed"/>' },
+      { path: 'md/main.xml', kind: 'md', content: '<mdscript name="Main"/>' },
+      { path: 'md/main.xml', kind: 'md', content: '<mdscript name="Main"/>' },
+    ],
+  });
+  ok('exact duplicate path reports duplicate_path without false case_collision_path',
+    exactDupIssues.some(i => i.code === 'duplicate_path') && !exactDupIssues.some(i => i.code === 'case_collision_path'));
 
   // B6: commented-out definitions are NOT definitions (DOM-first scan)
   {

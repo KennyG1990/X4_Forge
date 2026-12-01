@@ -58,6 +58,7 @@ import { lintWaresContent, type WaresVocabulary, type WareLintFinding } from "..
 import { buildModTextIndex, lintTextReferences, lintTranslationCoverage, type TextRefFinding, type TranslationCoverageFinding } from "../lib/tFileLint";
 import { lintFactionRelations, type FactionLintFinding } from "../lib/factionsLint";
 import { lintGodMacros, type GodLintFinding } from "../lib/godLint";
+import { lintPathCase, type PathCaseLintFinding } from "../lib/pathCaseLint";
 import { lintReferenceLiterals, type ReferenceLiteralFinding } from "../lib/referenceLint";
 import { buildProjectSymbols, type ProjectVariableSymbol } from "../lib/projectSymbols";
 import { analyzeLuaFiles, collectMdEventFieldDisplayProof, type LuaStaticAnalysisResult } from "../lib/luaStaticAnalysis";
@@ -254,6 +255,7 @@ export interface ProjectValidationResult {
     tFileCoverageWarnings: number;
     factionRelationWarnings: number;
     godMacroWarnings: number;
+    pathCaseWarnings: number;
     referenceWarnings: number;
     diffErrors: number;
     diffWarnings: number;
@@ -297,6 +299,8 @@ export interface ProjectValidationResult {
   factionRelations: { findings: FactionLintFinding[] };
   /** B63/A2: god.xml unresolved macro= references (sector/zone/station macro that doesn't exist). */
   godMacros: { findings: GodLintFinding[] };
+  /** #168: cross-platform case-sensitive path, filename, and reference checks (advisory warnings). */
+  pathCase: { findings: PathCaseLintFinding[] };
   /** Canonical explicit-literal checks, including Lua Get*Data("literal", ...) calls. */
   references: { available: boolean; findings: ReferenceLiteralFinding[] };
   /** Mod-declared validation truth from exact root forge.rules.json. */
@@ -1158,6 +1162,10 @@ export function runProjectValidation(
   const migrationFindings: MigrationFinding[] = lintMigration({
     files: project.files.filter(f => typeof f.content === "string").map(f => ({ path: f.path, content: f.content as string })),
   }).findings;
+  const pathCaseFindings: PathCaseLintFinding[] = lintPathCase({
+    files: project.files,
+    modId: project.id || undefined,
+  }).findings;
 
   const schemaErrors = schemaFindings.filter(d => d.severity === "error").length;
   const aiscriptErrors = aiscriptLint.filter(d => d.severity === "error").length;
@@ -1230,6 +1238,7 @@ export function runProjectValidation(
       tFileCoverageWarnings: tCoverageFindings.length,
       factionRelationWarnings: factionFindings.length,
       godMacroWarnings: godFindings.length,
+      pathCaseWarnings: pathCaseFindings.length,
       referenceWarnings: referenceFindings.length,
       diffErrors,
       diffWarnings,
@@ -1261,6 +1270,7 @@ export function runProjectValidation(
     tFileCoverage: { findings: tCoverageFindings },
     factionRelations: { findings: factionFindings },
     godMacros: { findings: godFindings },
+    pathCase: { findings: pathCaseFindings },
     references: { available: !!references, findings: referenceFindings },
     rules,
     additiveGuard,
@@ -1401,6 +1411,17 @@ function flattenProjectValidationRaw(result: ProjectValidationResult): FlatProje
   // B63/A2: god.xml unresolved macros — advisory WARNING (never flips `ok`).
   for (const f of result.godMacros.findings) {
     out.push({ severity: "warning", code: `god.${f.kind}`, filePath: "libraries/god.xml", sourceRef: `${f.station}:${f.macro}`, message: f.message });
+  }
+  // #168: cross-platform case-sensitive path, filename, and reference checks — advisory WARNING.
+  for (const f of result.pathCase.findings) {
+    out.push({
+      severity: "warning",
+      code: `path_case.${f.kind}`,
+      filePath: f.filePath,
+      sourceRef: f.sourceRef,
+      ...(f.line !== undefined ? { line: f.line } : {}),
+      message: f.message,
+    });
   }
   for (const f of result.references.findings) {
     out.push({ severity: f.severity, code: f.code, filePath: f.filePath, sourceRef: f.id,

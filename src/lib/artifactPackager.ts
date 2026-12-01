@@ -76,7 +76,7 @@ function catalogArtifactLayout(plan: ArtifactPlan, options: { maxVolumeBytes?: n
 
 /** Forecast exactly the physical output of catalog mode without touching the filesystem. */
 export function forecastCatalogArtifact(plan: ArtifactPlan, options: { maxVolumeBytes?: number } = {}):
-  { files: Array<{ path: string; size: number }> } | { errors: string[] } {
+  { files: Array<{ path: string; size: number }>; warnings: string[] } | { errors: string[] } {
   if (!plan.ok) return { errors: plan.errors };
   const { looseEntries, catalogs, errors } = catalogArtifactLayout(plan, options);
   if (errors.length) return { errors };
@@ -84,7 +84,7 @@ export function forecastCatalogArtifact(plan: ArtifactPlan, options: { maxVolume
   for (const volume of catalogs.volumes) {
     files.push({ path: volume.catName, size: volume.catBytes }, { path: volume.datName, size: volume.datBytes });
   }
-  return { files: files.sort((left, right) => left.path.localeCompare(right.path)) };
+  return { files: files.sort((left, right) => left.path.localeCompare(right.path)), warnings: catalogs.warnings };
 }
 
 function copyVerified(source: string, destination: string, expectedSize: number, expectedHash: string): void {
@@ -106,7 +106,7 @@ export function materializeCatalogArtifact(
   const targetRoot = path.resolve(targetRootInput);
   const files: PackagedArtifactFile[] = [];
   const errors = [...plan.errors];
-  const emptyCatalogs: CatDatPackResult = { ok: false, volumes: [], errors: [] };
+  const emptyCatalogs: CatDatPackResult = { ok: false, volumes: [], errors: [], warnings: [] };
   if (!plan.ok) return { ok: false, targetRoot, files, catalogs: emptyCatalogs, errors };
   if (fs.existsSync(targetRoot) && fs.readdirSync(targetRoot).length > 0) {
     errors.push(`Packed artifact target must be new or empty: ${targetRoot}`);

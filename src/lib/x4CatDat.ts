@@ -77,6 +77,7 @@ export interface CatDatPackResult {
   ok: boolean;
   volumes: CatDatPackedVolume[];
   errors: string[];
+  warnings: string[];
 }
 
 type CatDatOptions = { baseName?: string; maxVolumeBytes?: number; startIndex?: number };
@@ -93,6 +94,7 @@ interface CatDatLayoutVolume {
 interface CatDatLayout {
   volumes: CatDatLayoutVolume[];
   errors: string[];
+  warnings: string[];
 }
 
 function writeAll(fd: number, buffer: Buffer): void {
@@ -168,6 +170,7 @@ export function planCatDatCatalogs(
 
   const seen = new Map<string, string>();
   const entries: CatDatPackEntry[] = [];
+  const warnings: string[] = [];
   for (const input of entriesInput) {
     const name = safeCatalogName(input.name);
     if (!name) {
@@ -188,11 +191,14 @@ export function planCatDatCatalogs(
       errors.push(`Catalog entries collide after case normalization: ${prior} and ${name}`);
       continue;
     }
+    if (name !== name.toLowerCase()) {
+      warnings.push(`Catalog entry "${name}" contains uppercase characters; X4 on Linux/SteamOS looks up catalog paths in lowercase ("${name.toLowerCase()}").`);
+    }
     seen.set(key, name);
     entries.push({ ...input, name });
   }
   entries.sort((left, right) => left.name.localeCompare(right.name));
-  if (errors.length > 0) return { volumes: [], errors };
+  if (errors.length > 0) return { volumes: [], errors, warnings };
 
   const partitions: CatDatPackEntry[][] = [];
   let current: CatDatPackEntry[] = [];
@@ -209,7 +215,7 @@ export function planCatDatCatalogs(
   if (current.length > 0) partitions.push(current);
 
   if (startIndex + partitions.length - 1 > 99) {
-    return { volumes: [], errors: ['Catalog volume index exceeds ext_99: 100'] };
+    return { volumes: [], errors: ['Catalog volume index exceeds ext_99: 100'], warnings };
   }
   const md5Placeholder = '0'.repeat(32);
   const volumes = partitions.map((entries, offset) => {
@@ -228,16 +234,17 @@ export function planCatDatCatalogs(
     if (volume.catBytes > MAX_CAT_MANIFEST_BYTES) errors.push(`${volume.catName} exceeds the ${MAX_CAT_MANIFEST_BYTES}-byte manifest limit`);
     if (volume.entries.length > MAX_CAT_ENTRIES) errors.push(`${volume.catName} exceeds the ${MAX_CAT_ENTRIES}-entry limit`);
   }
-  if (errors.length > 0) return { volumes: [], errors };
-  return { volumes, errors: [] };
+  if (errors.length > 0) return { volumes: [], errors, warnings };
+  return { volumes, errors: [], warnings };
 }
 
 /** Stream the planned entries and verify their byte counts and hashes while writing. */
 export function writeCatDatLayout(layout: CatDatLayout, outputRootInput: string): CatDatPackResult {
   const outputRoot = path.resolve(outputRootInput);
   const errors = [...layout.errors];
+  const warnings = [...layout.warnings];
   const volumes: CatDatPackedVolume[] = [];
-  if (errors.length > 0) return { ok: false, volumes, errors };
+  if (errors.length > 0) return { ok: false, volumes, errors, warnings };
   fs.mkdirSync(outputRoot, { recursive: true });
   for (const volume of layout.volumes) {
     const catPath = path.join(outputRoot, volume.catName);
@@ -284,7 +291,7 @@ export function writeCatDatLayout(layout: CatDatLayout, outputRootInput: string)
     }
     volumes.length = 0;
   }
-  return { ok: errors.length === 0 && volumes.length === layout.volumes.length, volumes, errors };
+  return { ok: errors.length === 0 && volumes.length === layout.volumes.length, volumes, errors, warnings };
 }
 
 /** Stream arbitrary regular files into deterministic X4 extension catalogs. */
@@ -717,6 +724,16 @@ export function runCatDatSelftest(): { pass: boolean; checks: CatDatSelftestChec
     const baseHit = extractBaseGameFile(tmp, 'md/packed.xml');
     ok('extractBaseGameFile: gzip md entry decompressed from root archives',
       !!baseHit && baseHit.text === mdText);
+
+    const mixedPack = writeCatDatCatalogs([
+      { name: 't/0001-L044.xml', size: Buffer.byteLength(tText, 'utf8'), content: tText },
+      { name: 'md/lower.xml', size: Buffer.byteLength(mdText, 'utf8'), content: mdText },
+    ], path.join(tmp, 'mixed_out'));
+    ok('writeCatDatCatalogs warns on mixed-case catalog entry while succeeding',
+      mixedPack.ok && mixedPack.warnings.length === 1 && mixedPack.warnings[0].includes('t/0001-L044.xml'));
+    const lowerLayout = planCatDatCatalogs([{ name: 'md/lower.xml', size: 12 }]);
+    ok('planCatDatCatalogs emits zero warnings for all-lowercase entries',
+      lowerLayout.errors.length === 0 && lowerLayout.warnings.length === 0);
   } catch (e) {
     ok('selftest harness error: ' + String((e && e.message) || e), false);
   } finally {
