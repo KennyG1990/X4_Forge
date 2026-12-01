@@ -59,6 +59,8 @@ import {
   buildModTextIndex, lintDuplicateTextEntries, lintTextReferences, lintTranslationCoverage,
   type DuplicateTextFinding, type TextRefFinding, type TranslationCoverageFinding,
 } from "../lib/tFileLint";
+import { parseModManifest } from "../lib/modDependencyGraph";
+import { parseCat, readEntryText } from "../lib/x4CatDat";
 import { lintFactionRelations, type FactionLintFinding } from "../lib/factionsLint";
 import { lintGodMacros, type GodLintFinding } from "../lib/godLint";
 import { lintPathCase, type PathCaseLintFinding } from "../lib/pathCaseLint";
@@ -482,6 +484,248 @@ export function validateProjectCrossFileWithCorpus(project: ExtensionProject, ca
   return crossFile;
 }
 
+const MAX_TEXT_PAGE_CACHE = 64;
+const MAX_EXT_DIR_CACHE = 16;
+const INHERITED_TEXT_PAGE_CACHE = new Map<string, { stamp: string; pages: Map<string, string[]> }>();
+const EXTENSION_ID_DIR_CACHE = new Map<string, { mtimeMs: number; byId: Map<string, string> }>();
+
+function setBoundedMapEntry<K, V>(cache: Map<K, V>, key: K, value: V, maxEntries: number): void {
+  if (cache.has(key)) cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > maxEntries) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function escapeXmlAttr(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function extractPageEntriesMap(xmlContent: string): Map<string, string[]> {
+  const idx = buildModTextIndex([{ path: "t/0001-l044.xml", content: xmlContent }]);
+  const pages = new Map<string, string[]>();
+  for (const [pid, ids] of idx.entries) pages.set(pid, [...ids]);
+  return pages;
+}
+
+function cachedPageMapFromDiskFile(absPath: string, maxBytes = 48 * 1024 * 1024): Map<string, string[]> | null {
+  try {
+    const st = fs.statSync(absPath);
+    if (!st.isFile() || st.size <= 0 || st.size > maxBytes) return null;
+    const key = `file:${path.resolve(absPath).toLowerCase()}`;
+    const stamp = `${st.size}:${st.mtimeMs}`;
+    const hit = INHERITED_TEXT_PAGE_CACHE.get(key);
+    if (hit && hit.stamp === stamp) return hit.pages;
+    const pages = extractPageEntriesMap(fs.readFileSync(absPath, "utf8"));
+    setBoundedMapEntry(INHERITED_TEXT_PAGE_CACHE, key, { stamp, pages }, MAX_TEXT_PAGE_CACHE);
+    return pages;
+  } catch {
+    return null;
+  }
+}
+
+function cachedPageMapFromCatArchive(
+  catPath: string,
+  datPath: string,
+  entryMatcher: (lowerName: string) => boolean,
+  maxBytes = 48 * 1024 * 1024,
+): Map<string, string[]> | null {
+  try {
+    const catStat = fs.statSync(catPath);
+    const datStat = fs.statSync(datPath);
+    if (!catStat.isFile() || !datStat.isFile()) return null;
+    const key = `cat:${path.resolve(catPath).toLowerCase()}`;
+    const stamp = `${catStat.size}:${catStat.mtimeMs}:${datStat.size}:${datStat.mtimeMs}`;
+    const hit = INHERITED_TEXT_PAGE_CACHE.get(key);
+    if (hit && hit.stamp === stamp) return hit.pages;
+    const pages = new Map<string, Set<string>>();
+    for (const entry of parseCat(catPath)) {
+      if (entry.size <= 0 || entry.size > maxBytes) continue;
+      if (!entryMatcher(entry.name.toLowerCase())) continue;
+      try {
+        const entryPages = extractPageEntriesMap(readEntryText(datPath, entry));
+        for (const [pid, ids] of entryPages) {
+          let set = pages.get(pid);
+          if (!set) { set = new Set<string>(); pages.set(pid, set); }
+          for (const id of ids) set.add(id);
+        }
+      } catch { /* skip unreadable packed entry */ }
+    }
+    const out = new Map<string, string[]>();
+    for (const [pid, ids] of pages) out.set(pid, [...ids]);
+    setBoundedMapEntry(INHERITED_TEXT_PAGE_CACHE, key, { stamp, pages: out }, MAX_TEXT_PAGE_CACHE);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function collectLooseTFiles(tDir: string, englishPreferred: boolean): string[] {
+  try {
+    const st = fs.statSync(tDir);
+    if (!st.isDirectory()) return [];
+    const all = fs.readdirSync(tDir)
+      .filter(name => /\.xml$/i.test(name))
+      .sort((a, b) => a.localeCompare(b));
+    if (!englishPreferred) return all.map(name => path.join(tDir, name));
+    const hasEnglish = all.some(name => /(?:l0*44|^0001)\.xml$/i.test(name));
+    if (!hasEnglish) return all.map(name => path.join(tDir, name));
+    return all
+      .filter(name => /(?:l0*44|^0001)\.xml$/i.test(name) || !/l\d+\.xml$/i.test(name))
+      .map(name => path.join(tDir, name));
+  } catch {
+    return [];
+  }
+}
+
+function resolveExtensionDirById(parentDir: string, depIdLower: string): string | null {
+  try {
+    const parentStat = fs.statSync(parentDir);
+    if (!parentStat.isDirectory()) return null;
+    const direct = path.join(parentDir, depIdLower);
+    if (fs.existsSync(path.join(direct, "content.xml"))) {
+      try {
+        const man = parseModManifest(depIdLower, fs.readFileSync(path.join(direct, "content.xml"), "utf8"));
+        if ((man?.id ?? depIdLower).toLowerCase() === depIdLower) return direct;
+      } catch {
+        return direct;
+      }
+    }
+    const cacheKey = path.resolve(parentDir).toLowerCase();
+    let cached = EXTENSION_ID_DIR_CACHE.get(cacheKey);
+    if (!cached || cached.mtimeMs !== parentStat.mtimeMs) {
+      const byId = new Map<string, string>();
+      for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        const absSubdir = path.join(parentDir, entry.name);
+        const contentPath = path.join(absSubdir, "content.xml");
+        if (!fs.existsSync(contentPath)) continue;
+        try {
+          const man = parseModManifest(entry.name, fs.readFileSync(contentPath, "utf8"));
+          const idKey = (man?.id || entry.name).trim().toLowerCase();
+          if (idKey && !byId.has(idKey)) byId.set(idKey, absSubdir);
+        } catch { /* skip unreadable manifest */ }
+      }
+      cached = { mtimeMs: parentStat.mtimeMs, byId };
+      setBoundedMapEntry(EXTENSION_ID_DIR_CACHE, cacheKey, cached, MAX_EXT_DIR_CACHE);
+    }
+    return cached.byId.get(depIdLower) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveInheritedDependencyTextFiles(params: {
+  projectId: string;
+  dependencies: Array<{ id: string }>;
+  ownedPages: ReadonlySet<string>;
+  sourceRoot?: string;
+}): Array<{ path: string; content: string }> {
+  if (params.ownedPages.size === 0) return [];
+  let resolved: ReturnType<typeof resolveXsdConfig>;
+  try {
+    resolved = resolveXsdConfig();
+  } catch {
+    return [];
+  }
+
+  const pageMaps: Array<Map<string, string[]>> = [];
+
+  // 1. Base-game vanilla text pages (unpacked reference t/, else top-level base numbered *.cat only).
+  if (resolved.x4ReferenceExists && resolved.x4ReferenceRoot) {
+    for (const filePath of collectLooseTFiles(path.join(resolved.x4ReferenceRoot, "t"), true)) {
+      const m = cachedPageMapFromDiskFile(filePath);
+      if (m) pageMaps.push(m);
+    }
+  } else if (resolved.x4GamePath) {
+    try {
+      if (fs.existsSync(resolved.x4GamePath) && fs.statSync(resolved.x4GamePath).isDirectory()) {
+        const baseCats = fs.readdirSync(resolved.x4GamePath)
+          .filter(name => /^\d+\.cat$/i.test(name))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        for (const catName of baseCats) {
+          const catPath = path.join(resolved.x4GamePath, catName);
+          const datPath = `${catPath.slice(0, -4)}.dat`;
+          const m = cachedPageMapFromCatArchive(catPath, datPath, lower => /^t\/(?:[^/]*l0*44|0001)\.xml$/i.test(lower));
+          if (m) pageMaps.push(m);
+        }
+      }
+    } catch { /* unreadable game directory */ }
+  }
+
+  // 2. Declared <dependency id="..."/> extensions only (never undeclared siblings/installed mods).
+  const candidateParents: string[] = [];
+  const seenParents = new Set<string>();
+  const addParentRoot = (dir?: string | null) => {
+    const trimmed = String(dir || "").trim();
+    if (!trimmed) return;
+    const norm = path.resolve(trimmed);
+    const key = norm.toLowerCase();
+    if (seenParents.has(key)) return;
+    seenParents.add(key);
+    candidateParents.push(norm);
+  };
+  if (params.sourceRoot) addParentRoot(path.dirname(path.resolve(params.sourceRoot)));
+  addParentRoot(resolved.modWorkspacePath);
+  addParentRoot(resolved.filesystemPath);
+  if (resolved.x4ReferenceExists && resolved.x4ReferenceRoot) addParentRoot(path.join(resolved.x4ReferenceRoot, "extensions"));
+  if (resolved.x4GamePath) addParentRoot(path.join(resolved.x4GamePath, "extensions"));
+
+  const selfId = (params.projectId || "").trim().toLowerCase();
+  const sourceSelfPath = params.sourceRoot ? path.resolve(params.sourceRoot).toLowerCase() : "";
+  const seenDepDirs = new Set<string>();
+  const depIds = [...new Set(
+    params.dependencies
+      .map(dep => String(dep.id || "").trim().toLowerCase())
+      .filter(id => id && id !== selfId),
+  )];
+
+  for (const depIdLower of depIds) {
+    for (const parentRoot of candidateParents) {
+      const depDir = resolveExtensionDirById(parentRoot, depIdLower);
+      if (!depDir) continue;
+      const depKey = path.resolve(depDir).toLowerCase();
+      if (depKey === sourceSelfPath || seenDepDirs.has(depKey)) continue;
+      seenDepDirs.add(depKey);
+
+      for (const filePath of collectLooseTFiles(path.join(depDir, "t"), false)) {
+        const m = cachedPageMapFromDiskFile(filePath);
+        if (m) pageMaps.push(m);
+      }
+      try {
+        const extCats = fs.readdirSync(depDir)
+          .filter(name => /^ext_\d+\.cat$/i.test(name))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        for (const catName of extCats) {
+          const catPath = path.join(depDir, catName);
+          const datPath = `${catPath.slice(0, -4)}.dat`;
+          const m = cachedPageMapFromCatArchive(catPath, datPath, lower => /^t\/[^/]+\.xml$/i.test(lower));
+          if (m) pageMaps.push(m);
+        }
+      } catch { /* ignore unreadable extension archive dir */ }
+    }
+  }
+
+  // Only emit entries belonging to pages actually defined by this mod.
+  const merged = new Map<string, Set<string>>();
+  for (const pageMap of pageMaps) {
+    for (const pid of params.ownedPages) {
+      const ids = pageMap.get(pid);
+      if (!ids || ids.length === 0) continue;
+      let target = merged.get(pid);
+      if (!target) { target = new Set<string>(); merged.set(pid, target); }
+      for (const id of ids) target.add(id);
+    }
+  }
+  if (merged.size === 0) return [];
+  const xmlPages = [...merged.entries()]
+    .map(([pid, ids]) => `<page id="${escapeXmlAttr(pid)}">${[...ids].map(id => `<t id="${escapeXmlAttr(id)}"/>`).join("")}</page>`)
+    .join("");
+  return [{ path: "t/0001-l044.xml", content: `<language id="44">${xmlPages}</language>` }];
+}
+
 /**
  * The full validation layering. Each layer degrades honestly when its data source
  * is unavailable (`available:false`) — it never claims a check it didn't run.
@@ -497,6 +741,8 @@ export function runProjectValidation(
     additiveOnly?: boolean; vanillaAdditiveIndex?: VanillaAdditiveIndex;
     /** Optional dependency/base t-files merged for mod-owned pages to suppress false dangling refs. */
     dependencyTextFiles?: Array<{ path: string; content: string }>;
+    /** Optional on-disk source folder of the validated mod (used to resolve sibling <dependency> folders). */
+    sourceRoot?: string;
     /** VP-1: vanilla property-read precedent. Production callers pass the committed index; absent means not run. */
     propertyPrecedent?: VanillaPropertyPrecedent | null } = {},
 ): ProjectValidationResult {
@@ -1156,9 +1402,20 @@ export function runProjectValidation(
   // page THIS MOD defines but whose entry id is missing (a typo in the modder's own text). Uses the
   // mod's OWN t-files (no vanilla index) → cry-wolf-safe; always runs. Advisory WARNING.
   const strFiles = project.files.filter(f => typeof f.content === "string").map(f => ({ path: f.path, content: f.content as string }));
+  const modOnlyTextIndex = buildModTextIndex(strFiles);
+  const effectiveDepTextFiles = modOnlyTextIndex.ownedPages.size === 0
+    ? undefined
+    : (opts.dependencyTextFiles ?? resolveInheritedDependencyTextFiles({
+        projectId: crossFile.deps.manifest?.id || project.id,
+        dependencies: crossFile.deps.dependencies,
+        ownedPages: modOnlyTextIndex.ownedPages,
+        sourceRoot: opts.sourceRoot,
+      }));
   const tFileFindings: TextRefFinding[] = lintTextReferences({
     files: strFiles,
-    index: buildModTextIndex(strFiles, opts.dependencyTextFiles),
+    index: effectiveDepTextFiles && effectiveDepTextFiles.length > 0
+      ? buildModTextIndex(strFiles, effectiveDepTextFiles)
+      : modOnlyTextIndex,
     registeredLuaPaths: registeredX4MenuLuaPaths(uiManifest?.content),
   }).findings;
   // #169: duplicate `<t id="...">` entries within the same page and language (advisory WARNING).

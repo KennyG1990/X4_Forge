@@ -9668,6 +9668,7 @@ function runFullWorkspaceValidation(
     jobsVocabulary: getJobsVocabulary(),
     waresVocabulary: getWaresVocabulary(),
     propertyPrecedent: VANILLA_PROPERTY_PRECEDENT,
+    sourceRoot: sourceDir || undefined,
     canonicalMd: { read: readCanonicalMdForValidation,
       skippedFiles: [...diskSkipped, ...omittedWorkspaceMdSources(ws, project.files)] },
   });
@@ -14073,6 +14074,7 @@ function validateProjectRequest(req: express.Request, res: express.Response, lea
     let canonicalMd: CanonicalMdConsultation | undefined;
     const result = runProjectValidation(project, { references, jobsVocabulary: getJobsVocabulary(), waresVocabulary: getWaresVocabulary(),
       propertyPrecedent: VANILLA_PROPERTY_PRECEDENT,
+      sourceRoot: source.mode === 'fromPath' ? source.root : undefined,
       scriptPropertyAuthority: correctionWorkspace ? (correctionPhase === '1' ? 'verify' : 'offer') : undefined,
       canonicalMd: { read: readCanonicalMdForValidation, skippedFiles: source.mode === 'fromPath' ? source.skipped : undefined,
         consulted: memo => { canonicalMd = memo; } } });
@@ -14779,6 +14781,7 @@ app.get("/api/agent/proof", (req, res) => {
         const references = (() => { try { return getReferenceSets(); } catch { return undefined; } })();
         const result = runProjectValidation(load.project, {
           references, jobsVocabulary: getJobsVocabulary(), waresVocabulary: getWaresVocabulary(),
+          sourceRoot: load.root,
           canonicalMd: { read: readCanonicalMdForValidation, skippedFiles: load.skipped },
         });
         const flat = flattenProjectValidation(result);

@@ -366,6 +366,7 @@ function main(): number {
 
   const result = runProjectValidation(load.project, {
     additiveOnly: Boolean(values["additive-only"]),
+    sourceRoot: target,
     references: cliCorpus.references,
     jobsVocabulary: cliCorpus.jobsVocabulary,
     waresVocabulary: cliCorpus.waresVocabulary,
