@@ -340,6 +340,19 @@ the "Named-file scope" line and in `namedFiles.skipped` of the JSON output, neve
 `--unpacked` (or set `X4_REFERENCE_ROOT`) so the MD schema and game-object reference checks run; the report states
 when they are unavailable. Run the full validate or deploy before you ship.
 
+### Validate a git worktree or directory read-only with parallel project gates
+
+Validate any mod directory or external git worktree without switching the active Forge workspace or writing into the
+source tree, and optionally execute declared root `forge.checks.json` Python gates in an isolated temporary directory
+with a SHA-256 bound verdict receipt:
+
+```
+npm run validate:mod -- "<worktree or mod folder>" --read-only --run-gates --format json --receipt-out "<outside-file>.json"
+```
+
+Pass `--gates-parallel <1-8>` (or `--python <exe>`) if overriding `forge.checks.json`'s `maxParallelChecks`. `--receipt-out`
+must point outside the validated folder, and `--read-only` cannot be combined with `--fix`.
+
 ---
 
 ## 7. The discipline that matters most

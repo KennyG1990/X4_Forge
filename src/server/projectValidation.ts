@@ -80,7 +80,7 @@ import {
   type ProjectCheckInspection,
 } from "./projectCheckProposal";
 import { getAiOrderParamTypes, getAiSchemaIndex, getScriptPropertyIndex, scriptPropertyInputsAreCurrent } from "./validationRoutes";
-import { buildValidationEvidence, decodeValidationSourceText, VALIDATION_TEXT_ENCODING_UNAVAILABLE, type SkippedValidationFile, type PayloadWriterScope, type ValidationCoverageGap, type ValidationEvidence, type ValidationSourceLocation } from '../lib/validationEvidence';
+import { buildValidationEvidence, decodeValidationSourceText, readContentManifestIdentity, VALIDATION_TEXT_ENCODING_UNAVAILABLE, type SkippedValidationFile, type PayloadWriterScope, type ValidationCoverageGap, type ValidationEvidence, type ValidationSourceLocation } from '../lib/validationEvidence';
 import { createBoundedAnalysisCache } from '../lib/x4UiAnalysisCache';
 import { X4_CORE_RULE_PACK_EXPECTED_SHA256, resolveCoreX4DiagnosticRule } from '../lib/x4RulePacks';
 import {
@@ -807,6 +807,11 @@ export function runProjectValidation(
     }
   }
 
+  const canonicalModId = (() => {
+    const manifests = project.files.filter(file => file.path.replace(/\\/g, '/').toLowerCase() === 'content.xml');
+    return (manifests.length === 1 ? readContentManifestIdentity(manifests[0].content)?.modId : null) || project.id;
+  })();
+
   const luaSources = project.files.filter(file => /\.lua$/i.test(file.path) && typeof file.content === "string");
   const uiManifests = project.files.filter(file => file.path.replace(/\\/g, '/').toLowerCase() === 'ui.xml');
   const uiManifest = uiManifests[0];
@@ -835,7 +840,7 @@ export function runProjectValidation(
       luaFiles,
     });
     const menuLuaPaths = new Set(runtimeInventory.registrations.flatMap(row => row.lookupKey ? [row.lookupKey] : []));
-    const extension = { folder: project.id, id: project.id, menuLuaPaths, runtimeInventory };
+    const extension = { folder: canonicalModId, id: canonicalModId, menuLuaPaths, runtimeInventory };
     const manifestOnly = !luaFiles.length && uiManifest ? [{
       rel: uiManifest.path, source: 'loose' as const, sourcePath: uiManifest.path, extension,
     }] : [];
@@ -843,11 +848,11 @@ export function runProjectValidation(
   };
   const luaInputs = [...luaSources, ...uiManifests];
   const mdProofBytes = mdDisplayProofSignature ? 2 * JSON.stringify(mdDisplayProofSignature).length : 0;
-  const luaInputBytes = 2 * luaInputs.reduce((total, file) => total + file.path.length + (file.content?.length ?? 0), project.id.length) + mdProofBytes;
+  const luaInputBytes = 2 * luaInputs.reduce((total, file) => total + file.path.length + (file.content?.length ?? 0), canonicalModId.length) + mdProofBytes;
   // Inventory and reporting consume ordered inputs. Keep absent and duplicate manifests
   // distinct, and bind the raw paths plus MD event display-name proofs so cache hits stay exact.
   const lua = opts.incremental !== false && luaInputs.length > 0 && luaInputBytes <= LUA_FACT_BUDGET
-    ? projectLuaFacts.get(JSON.stringify([project.id, luaSources.map(fileIdentity), uiManifests.map(fileIdentity), mdDisplayProofSignature]),
+    ? projectLuaFacts.get(JSON.stringify([canonicalModId, luaSources.map(fileIdentity), uiManifests.map(fileIdentity), mdDisplayProofSignature]),
       analyzeProjectLua, luaInputBytes)
     : analyzeProjectLua();
   const luaErrors = lua.findings.filter(finding => finding.severity === "error").length;
@@ -1433,7 +1438,7 @@ export function runProjectValidation(
   }).findings;
   const pathCaseFindings: PathCaseLintFinding[] = lintPathCase({
     files: project.files,
-    modId: project.id || undefined,
+    modId: canonicalModId || undefined,
   }).findings;
 
   const schemaErrors = schemaFindings.filter(d => d.severity === "error").length;
@@ -2615,7 +2620,7 @@ export function runProjectValidationSelftest(): { pass: boolean; checks: { name:
 const LOADABLE_RE = /^(content\.xml|ui\.xml|forge\.rules\.json|md\/[^/]+\.xml|aiscripts\/[^/]+\.xml|t\/[^/]+\.xml|libraries\/[^/]+\.xml|(?:ui|assets|maps|index)\/.+\.xml|(?:ui|lua|subst_lua)\/.+\.lua|[^/]+\.lua)$/i;
 const MAX_FILES = 500;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
-const LOAD_SKIP_DIRS = new Set(['.git', '.hg', '.svn', '.claude', '.kilo', '.forge', '.snapshots', 'node_modules', '__pycache__']);
+const LOAD_SKIP_DIRS = new Set(['.git', '.hg', '.svn', '.claude', '.kilo', '.forge', '.snapshots', '.worktrees', '.venv', '.pytest_cache', 'node_modules', '__pycache__']);
 
 export interface DiskProjectLoad {
   project: ExtensionProject;
@@ -2732,7 +2737,9 @@ export function loadProjectFromDisk(rootDir: string, id?: string): DiskProjectLo
     walk(dir);
   }
 
-  const projectId = id || path.basename(root);
+  const manifests = files.filter(file => file.path.replace(/\\/g, '/').toLowerCase() === 'content.xml');
+  const manifestModId = manifests.length === 1 ? readContentManifestIdentity(manifests[0].content)?.modId : null;
+  const projectId = id || manifestModId || path.basename(root);
   return { project: { id: projectId, name: projectId, files }, root, loaded, skipped };
 }
 

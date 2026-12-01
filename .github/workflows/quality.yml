@@ -95,6 +95,9 @@ jobs:
       - name: Prove automatic vanilla and dependency localisation page inheritance
         run: npm run test:localisation-deps
 
+      - name: Prove read-only worktree validation, isolated parallel gates, and SHA-bound receipt
+        run: npm run test:readonly-worktree-validate
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 

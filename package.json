@@ -68,6 +68,7 @@
     "knowledge:gate": "tsx scripts/knowledge-gate.ts",
     "test:knowledge-intake": "tsx scripts/knowledge-gate.ts --selftest",
     "test:validate-named-files": "tsx scripts/validate-named-files.selftest.ts",
+    "test:readonly-worktree-validate": "tsx scripts/readonly-worktree-validate.selftest.ts",
     "test:project-validation-overlay": "tsx scripts/project-validation-overlay.selftest.ts",
     "test:disk-authority": "tsx src/lib/workspaceSourceSync.selftest.ts",
     "test:reference-completeness": "tsx scripts/reference-completeness.selftest.ts",

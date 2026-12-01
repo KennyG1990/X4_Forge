@@ -44,10 +44,18 @@ import { exportReferenceOverlayCache, seedReferenceOverlayCache } from "../src/l
 import { learnJobsVocabulary, type JobsVocabulary } from "../src/lib/jobsContentLint";
 import { learnWaresVocabulary, type WaresVocabulary } from "../src/lib/waresContentLint";
 import { isMdReferenceCoverageCheck } from "../src/lib/mdEffectiveLibraryPurpose";
-import { buildValidationEvidence, MD_INITIAL_STATE_COVERAGE_CHECK, sourceInventoryGaps } from "../src/lib/validationEvidence";
+import { applyProjectCheckCoverage, buildValidationEvidence, MD_INITIAL_STATE_COVERAGE_CHECK, sourceInventoryGaps } from "../src/lib/validationEvidence";
+import { createValidationVerdictReceipt, type ValidationVerdictReceipt } from "../src/lib/validationDelta";
+import { COMMITTED_VANILLA_PROPERTY_PRECEDENT } from "../src/lib/vanillaPropertyPrecedent";
 import { computeXmlQuickFixes } from "../vscode-extension/src/x4IdeFeatures";
 import { getSchemaIndex } from "../src/server/projectValidation";
 import { filterToNamedFiles, loadNamedFiles } from "../src/server/validateNamedFiles";
+import {
+  assertReceiptOutOutsideSource,
+  runIsolatedCliProjectGates,
+  writeCliReceiptFile,
+  type CliProjectGatesRunResult,
+} from "./x4validate-gates";
 import {
   renderValidationReport,
   safeValidationLog,
@@ -105,7 +113,22 @@ function computeLibSignature(refRoot: string): string {
     .join("|");
 }
 
-function loadOrBuildCliCorpus(refRoot: string): {
+function resolveCliForgeVersion(): string {
+  for (const candidate of [
+    path.join(process.cwd(), "vscode-extension", "package.json"),
+    path.join(process.cwd(), "package.json"),
+  ]) {
+    try {
+      const pkg = JSON.parse(fs.readFileSync(candidate, "utf8")) as { version?: unknown };
+      if (typeof pkg.version === "string" && /^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(pkg.version.trim())) {
+        return pkg.version.trim();
+      }
+    } catch { /* fallback below */ }
+  }
+  return "2026-07-30.agent.v4";
+}
+
+function loadOrBuildCliCorpus(refRoot: string, readOnlyCache = false): {
   catalog?: Extract<CanonicalMdCatalog, { status: "ready" }>;
   references?: ProjectValidationReferences;
   jobsVocabulary?: JobsVocabulary;
@@ -194,7 +217,7 @@ function loadOrBuildCliCorpus(refRoot: string): {
       waresVocabulary = learnWaresVocabulary(fs.readFileSync(waresPath, "utf8"));
     }
 
-    if (catalog && references) {
+    if (!readOnlyCache && catalog && references) {
       const payload: CachedCliCorpusPayload = {
         version: 1,
         root: catalog.root,
@@ -283,7 +306,7 @@ function printUsage() {
     "x4validate — deterministic X4 mod validation (X4 Forge engine, no UI).",
     "",
     "Usage:  npm run validate:mod -- \"<mod folder>\" [--json]",
-    "        npm run validate:mod -- [--unpacked \"<dir>\"] [--game \"<dir>\"] [--additive-only] [--fix] \"<mod folder>\" --format text|json|sarif|github [--fail-on error|warning|info|hint]",
+    "        npm run validate:mod -- [--read-only] [--run-gates] [--gates-parallel <1-8>] [--python <exe>] [--receipt-out <file>] [--unpacked \"<dir>\"] [--game \"<dir>\"] [--additive-only] [--fix] \"<mod folder>\" --format text|json|sarif|github [--fail-on error|warning|info|hint]",
     "        npm run validate:mod -- \"<source root>\" --file aiscripts/a.xml --file md/b.xml   (named files only: seconds, no deploy;",
     "        whole-mod cross-file checks are skipped and counted, never reported as a pass)",
     "",
@@ -291,13 +314,14 @@ function printUsage() {
     "XSD validation (md.xsd + aiscripts.xsd + schema-named libraries), aiscript/order lint,",
     "scriptproperty chain lint, jobs/wares/factions/t-file content lints, game-object",
     "reference checks, additive-only vanilla protection guard (--additive-only or",
-    "forge.rules.json additiveOnly:true), and exact root forge.rules.json v1 contracts/suppressions.",
+    "forge.rules.json additiveOnly:true), exact root forge.rules.json v1 contracts/suppressions,",
+    "and optional isolated parallel forge.checks.json project gates (--run-gates) with a SHA-bound receipt (--receipt-out).",
     "",
     "Exit codes: 0 passed | 1 failed validation gate | 2 usage/load failure",
   ].join("\n"));
 }
 
-function main(): number {
+async function main(): Promise<number> {
   const { values, positionals, tokens } = parseArgs({
     allowPositionals: true,
     tokens: true,
@@ -311,6 +335,11 @@ function main(): number {
       extensions: { type: "string", multiple: true },
       fix: { type: "boolean" },
       "additive-only": { type: "boolean" },
+      "read-only": { type: "boolean" },
+      "run-gates": { type: "boolean" },
+      "gates-parallel": { type: "string" },
+      python: { type: "string" },
+      "receipt-out": { type: "string" },
       file: { type: "string", multiple: true },
     },
   });
@@ -329,16 +358,40 @@ function main(): number {
   }
   if (!positionals.length) { printUsage(); return 2; }
 
+  const readOnly = Boolean(values["read-only"]);
+  const runGates = Boolean(values["run-gates"]);
+  const namedFiles = values.file ?? [];
+  if (readOnly && values.fix) throw new Error("--read-only cannot be combined with --fix.");
+  if (namedFiles.length && values.fix) throw new Error("--file cannot be combined with --fix.");
+  if (runGates && (values.fix || namedFiles.length > 0)) {
+    throw new Error("--run-gates requires whole-directory validation and cannot be combined with --file or --fix.");
+  }
+  if (values["receipt-out"] !== undefined && namedFiles.length > 0) {
+    throw new Error("--receipt-out requires whole-directory validation and cannot be combined with --file.");
+  }
+  let gatesParallel: number | undefined;
+  if (values["gates-parallel"] !== undefined) {
+    if (!runGates) throw new Error("--gates-parallel requires --run-gates.");
+    if (!/^[1-9]\d*$/.test(values["gates-parallel"])) {
+      throw new Error("--gates-parallel must be an integer from 1 to 8.");
+    }
+    gatesParallel = Number(values["gates-parallel"]);
+    if (!Number.isInteger(gatesParallel) || gatesParallel < 1 || gatesParallel > 8) {
+      throw new Error("--gates-parallel must be an integer from 1 to 8.");
+    }
+  }
+
   if (values.unpacked) process.env.X4_REFERENCE_ROOT = path.resolve(values.unpacked);
   if (values.game) process.env.X4_GAME_PATH = path.resolve(values.game);
 
   const target = path.resolve(positionals[0]);
+  if (values["receipt-out"] !== undefined) {
+    assertReceiptOutOutsideSource(values["receipt-out"], target);
+  }
   if (values.fix) {
     applyPreferredFixesToMod(target);
   }
 
-  const namedFiles = values.file ?? [];
-  if (namedFiles.length && values.fix) throw new Error("--file cannot be combined with --fix.");
   const named = namedFiles.length ? loadNamedFiles(target, namedFiles) : undefined;
   const load = named
     ? { project: named.project, root: target, loaded: named.loaded,
@@ -351,7 +404,7 @@ function main(): number {
   }
 
   const resolvedCfg = resolveXsdConfig();
-  const cliCorpus = loadOrBuildCliCorpus(resolvedCfg.x4ReferenceRoot);
+  const cliCorpus = loadOrBuildCliCorpus(resolvedCfg.x4ReferenceRoot, readOnly);
   const overlayCacheFile = dataPath("x4validate-overlay-cache.json");
   let initialOverlayCount = 0;
   try {
@@ -367,6 +420,7 @@ function main(): number {
   const result = runProjectValidation(load.project, {
     additiveOnly: Boolean(values["additive-only"]),
     sourceRoot: target,
+    propertyPrecedent: COMMITTED_VANILLA_PROPERTY_PRECEDENT,
     references: cliCorpus.references,
     jobsVocabulary: cliCorpus.jobsVocabulary,
     waresVocabulary: cliCorpus.waresVocabulary,
@@ -381,33 +435,133 @@ function main(): number {
       },
     },
   });
-  try {
-    const exported = exportReferenceOverlayCache();
-    if (exported.length > initialOverlayCount) {
-      fs.mkdirSync(path.dirname(overlayCacheFile), { recursive: true });
-      const tmpOverlay = `${overlayCacheFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmpOverlay, JSON.stringify(exported), "utf8");
-      fs.renameSync(tmpOverlay, overlayCacheFile);
-    }
-  } catch { /* non-fatal if data dir is read-only */ }
+  if (!readOnly) {
+    try {
+      const exported = exportReferenceOverlayCache();
+      if (exported.length > initialOverlayCount) {
+        fs.mkdirSync(path.dirname(overlayCacheFile), { recursive: true });
+        const tmpOverlay = `${overlayCacheFile}.${process.pid}.tmp`;
+        fs.writeFileSync(tmpOverlay, JSON.stringify(exported), "utf8");
+        fs.renameSync(tmpOverlay, overlayCacheFile);
+      }
+    } catch { /* non-fatal if data dir is read-only */ }
+  }
   const allFlat = flattenProjectValidation(result);
   const namedView = named ? filterToNamedFiles(allFlat, named.loaded) : undefined;
   const flat = namedView ? namedView.findings : allFlat;
-  const failOn = threshold as ValidationSeverity;
-  const gated = values.format !== undefined || values["fail-on"] !== undefined;
-  const passed = (namedView ? !flat.some(finding => finding.severity === "error") : result.ok) && (!gated || !flat.some(finding => validationSeverity[finding.severity] >= validationSeverity[failOn]));
 
-  const evidence = load.skipped.length || !result.evidence || namedView ? buildValidationEvidence(load.project, flat, [
+  let evidence = load.skipped.length || !result.evidence || namedView ? buildValidationEvidence(load.project, flat, [
     ...(result.evidence?.coverage.gaps || []),
     ...sourceInventoryGaps(load.skipped),
   ]) : result.evidence;
+
+  let gateRun: CliProjectGatesRunResult | undefined;
+  if (runGates) {
+    gateRun = await runIsolatedCliProjectGates({
+      sourceRoot: target,
+      sourceHash: evidence.sourceHash,
+      project: load.project,
+      proposal: result.projectChecks,
+      maxParallelOverride: gatesParallel,
+      pythonExecutable: values.python,
+    });
+    if (gateRun.verification) {
+      evidence = applyProjectCheckCoverage(evidence, gateRun.verification);
+    }
+  }
+
+  const gatesOk = !gateRun || gateRun.ok;
+  const failOn = threshold as ValidationSeverity;
+  const gated = values.format !== undefined || values["fail-on"] !== undefined;
+  const passed = (namedView ? !flat.some(finding => finding.severity === "error") : result.ok)
+    && gatesOk
+    && (!gated || !flat.some(finding => validationSeverity[finding.severity] >= validationSeverity[failOn]));
+
+  const counts = { error: 0, warning: 0, info: 0 };
+  for (const finding of evidence.findings) counts[finding.severity]++;
+  const modErrorCount = evidence.findings.filter(f => f.category === "mod-finding" && f.severity === "error").length;
+  const modWarningCount = evidence.findings.filter(f => f.category === "mod-finding" && f.severity === "warning").length;
+
+  let validationReceipt: ValidationVerdictReceipt | undefined;
+  if (!namedView) {
+    const receiptModId = evidence.modId || load.project.id;
+    const outcome = !result.ok || modErrorCount > 0
+      ? "blocked-mod-findings"
+      : !gatesOk
+        ? "project-gates-failed"
+        : modWarningCount > 0
+          ? "warnings-present"
+          : !evidence.coverage.complete
+            ? "incomplete-checks"
+            : "validation-clean";
+    if (receiptModId) {
+      try {
+        validationReceipt = createValidationVerdictReceipt({
+          surface: "project-validate",
+          modId: receiptModId,
+          verdict: passed ? "pass" : "fail",
+          deployAllowed: null,
+          outcome,
+          sourceHash: evidence.sourceHash,
+          artifactHash: gateRun?.artifactHash ?? null,
+          bindingHash: gateRun?.suiteHash ?? null,
+          forgeVersion: resolveCliForgeVersion(),
+          errors: Math.max(modErrorCount, evidence.modErrorCount),
+          warnings: modWarningCount,
+          unreviewedWarnings: modWarningCount,
+          coverageGaps: evidence.coverage.gaps.length,
+          unavailableChecks: evidence.checkUnavailableCount,
+        });
+      } catch { /* Non-fatal if modId is unusable */ }
+    }
+  }
+
+  if (values["receipt-out"] !== undefined && validationReceipt) {
+    writeCliReceiptFile(values["receipt-out"], target, {
+      validationReceipt,
+      passed,
+      validationOk: result.ok,
+      modId: evidence.modId,
+      declaredProjectId: evidence.declaredProjectId,
+      sourceHash: evidence.sourceHash,
+      counts,
+      coverage: evidence.coverage,
+      ...(gateRun ? { projectGates: gateRun.summary } : {}),
+    });
+  }
+
   const cliLimitations = cliCorpus.references ? [] : ["Game-object reference checks require an unpacked corpus or the Forge backend."];
   if (values.format !== undefined) {
-    console.log(renderValidationReport(values.format as ValidationReportFormat, target, load.loaded, evidence, result.ok, passed, failOn, cliLimitations));
+    console.log(renderValidationReport(values.format as ValidationReportFormat, target, load.loaded, evidence, result.ok, passed, failOn, cliLimitations, {
+      validationReceipt,
+      projectGates: gateRun?.summary,
+    }));
   } else if (values.json) {
-    console.log(stringifyValidationJson({ target, loaded: load.loaded, skipped: load.skipped, ...result, evidence, flat, ...(namedView ? { namedFiles: { rejected: named!.rejected, skipped: namedView.skipped } } : {}) }, 2));
+    console.log(stringifyValidationJson({
+      target,
+      loaded: load.loaded,
+      skipped: load.skipped,
+      ...result,
+      passed,
+      evidence,
+      flat,
+      ...(validationReceipt ? { validationReceipt } : {}),
+      ...(gateRun ? { projectGates: gateRun.summary } : {}),
+      ...(namedView ? { namedFiles: { rejected: named!.rejected, skipped: namedView.skipped } } : {}),
+    }, 2));
   } else {
     printHumanReport(target, load.project.id, load.skipped.length, result, flat, Boolean(cliCorpus.references));
+    if (gateRun) {
+      const g = gateRun.summary;
+      console.log(`\nProject gates (${g.status}): ${g.passedCount}/${g.plannedCount} passed (maxParallel=${g.maxParallel}, suite=${g.suiteId || "none"})`);
+      for (const c of g.checks) {
+        console.log(`  [${c.ok ? "PASS" : "FAIL"}] ${c.id} (${c.code}, ${c.durationMs}ms${c.exitCode !== null ? `, exit=${c.exitCode}` : ""})${c.message ? `: ${safeValidationLog(c.message)}` : ""}`);
+      }
+      if (g.error) console.log(`  error: ${safeValidationLog(g.error)}`);
+    }
+    if (validationReceipt) {
+      console.log(`Receipt: ${validationReceipt.receiptHash} (source=${validationReceipt.sourceHash.slice(0, 12)}, verdict=${validationReceipt.verdict})`);
+    }
     if (named && namedView) {
       console.log(`
 Named-file scope: ${named.loaded.length} checked, ${named.rejected.length} rejected; ${namedView.skipped.wholeModFindings} whole-mod finding(s) not judged on a subset (run the full validate or deploy for those).`);
@@ -477,8 +631,10 @@ function printHumanReport(target: string, id: string, skipped: number, result: P
   }
 }
 
-try { process.exitCode = main(); }
-catch (error) {
-  console.error(`x4validate: ${safeValidationLog(error instanceof Error ? error.message : String(error))}`);
-  process.exitCode = 2;
-}
+main().then(
+  code => { process.exitCode = code; },
+  error => {
+    console.error(`x4validate: ${safeValidationLog(error instanceof Error ? error.message : String(error))}`);
+    process.exitCode = 2;
+  },
+);

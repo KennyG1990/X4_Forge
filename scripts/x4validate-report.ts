@@ -1,11 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { ValidationVerdictReceipt } from '../src/lib/validationDelta';
 import type { ValidationEvidence, ValidationEvidenceFinding } from '../src/lib/validationEvidence';
+import type { CliProjectGatesSummary } from './x4validate-gates';
 
 export const validationSeverity = { hint: 0, info: 0, warning: 1, error: 2 } as const;
 export type ValidationSeverity = keyof typeof validationSeverity;
 export type ValidationReportFormat = 'text' | 'json' | 'sarif' | 'github';
+export interface ValidationReportExtras {
+  validationReceipt?: ValidationVerdictReceipt;
+  projectGates?: CliProjectGatesSummary;
+}
 
 const DEFAULT_CLI_LIMITATIONS = ['Game-object reference checks require the Forge backend.'];
 const SARIF_SCHEMA = 'https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json';
@@ -53,15 +59,23 @@ export function renderValidationReport(
   passed: boolean,
   failOn: ValidationSeverity,
   cliLimitations: readonly string[] = DEFAULT_CLI_LIMITATIONS,
+  extras?: ValidationReportExtras,
 ): string {
   const findings = evidence.findings;
   const counts = { error: 0, warning: 0, info: 0 };
   for (const finding of findings) counts[finding.severity]++;
-  const summary = `X4 Forge validation ${passed ? 'PASS' : 'FAIL'} | validator=${validationOk ? 'ok' : 'errors'} | errors=${counts.error} warnings=${counts.warning} info=${counts.info} | coverage=${evidence.coverage.complete ? 'complete' : 'incomplete'} | CLI limits=${cliLimitations.length} | fail-on=${failOn}`;
+  const gateLabel = extras?.projectGates
+    ? extras.projectGates.status === 'none'
+      ? ' | gates=none'
+      : ` | gates=${extras.projectGates.status}(${extras.projectGates.passedCount}/${extras.projectGates.plannedCount})`
+    : '';
+  const summary = `X4 Forge validation ${passed ? 'PASS' : 'FAIL'} | validator=${validationOk ? 'ok' : 'errors'} | errors=${counts.error} warnings=${counts.warning} info=${counts.info} | coverage=${evidence.coverage.complete ? 'complete' : 'incomplete'} | CLI limits=${cliLimitations.length} | fail-on=${failOn}${gateLabel}`;
   const verdict = {
     passed, validationOk, failOn, counts, summary,
     modId: evidence.modId, sourceHash: evidence.sourceHash, sourceHashScope: evidence.hashScope,
     outcome: evidence.outcome, coverage: evidence.coverage, limitations: cliLimitations,
+    ...(extras?.validationReceipt ? { validationReceipt: extras.validationReceipt } : {}),
+    ...(extras?.projectGates ? { projectGates: extras.projectGates } : {}),
   };
   if (format === 'text') return summary;
   if (format === 'json') return stringifyValidationJson({ ...verdict, findings });
