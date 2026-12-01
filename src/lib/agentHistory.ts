@@ -405,9 +405,11 @@ const VALIDATION_WARNING_SUMMARY_FIELDS = [
   'waresContentWarnings',
   'migrationWarnings',
   'tFileRefWarnings',
+  'tFileDuplicateWarnings',
   'tFileCoverageWarnings',
   'factionRelationWarnings',
   'godMacroWarnings',
+  'pathCaseWarnings',
   'referenceWarnings',
   'diffWarnings',
 ] as const;

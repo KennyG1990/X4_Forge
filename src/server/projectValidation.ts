@@ -55,7 +55,10 @@ import {
 import { lintJobsContent, type JobsVocabulary, type JobLintFinding } from "../lib/jobsContentLint";
 import { lintMigration, type MigrationFinding } from "../lib/migrationLint";
 import { lintWaresContent, type WaresVocabulary, type WareLintFinding } from "../lib/waresContentLint";
-import { buildModTextIndex, lintTextReferences, lintTranslationCoverage, type TextRefFinding, type TranslationCoverageFinding } from "../lib/tFileLint";
+import {
+  buildModTextIndex, lintDuplicateTextEntries, lintTextReferences, lintTranslationCoverage,
+  type DuplicateTextFinding, type TextRefFinding, type TranslationCoverageFinding,
+} from "../lib/tFileLint";
 import { lintFactionRelations, type FactionLintFinding } from "../lib/factionsLint";
 import { lintGodMacros, type GodLintFinding } from "../lib/godLint";
 import { lintPathCase, type PathCaseLintFinding } from "../lib/pathCaseLint";
@@ -252,6 +255,7 @@ export interface ProjectValidationResult {
     waresContentWarnings: number;
     migrationWarnings: number;
     tFileRefWarnings: number;
+    tFileDuplicateWarnings: number;
     tFileCoverageWarnings: number;
     factionRelationWarnings: number;
     godMacroWarnings: number;
@@ -293,6 +297,8 @@ export interface ProjectValidationResult {
   migration: { findings: MigrationFinding[] };
   /** B62b: t-file reference integrity (mod-owned-page dangling {page,id} refs; always runs). */
   tFileRefs: { findings: TextRefFinding[] };
+  /** #169: duplicate `<t id="...">` entries within the same page and language. */
+  tFileDuplicates: { findings: DuplicateTextFinding[] };
   /** B62b phase 2: per-language translation coverage gaps across the mod's own t-files. */
   tFileCoverage: { findings: TranslationCoverageFinding[] };
   /** B63/A1: factions.xml relation value-bounds + unknown-target-faction findings. */
@@ -489,6 +495,8 @@ export function runProjectValidation(
     scriptPropertyAuthority?: 'offer' | 'verify';
     incremental?: boolean; canonicalMd?: CanonicalMdValidationOptions;
     additiveOnly?: boolean; vanillaAdditiveIndex?: VanillaAdditiveIndex;
+    /** Optional dependency/base t-files merged for mod-owned pages to suppress false dangling refs. */
+    dependencyTextFiles?: Array<{ path: string; content: string }>;
     /** VP-1: vanilla property-read precedent. Production callers pass the committed index; absent means not run. */
     propertyPrecedent?: VanillaPropertyPrecedent | null } = {},
 ): ProjectValidationResult {
@@ -1149,8 +1157,12 @@ export function runProjectValidation(
   // mod's OWN t-files (no vanilla index) → cry-wolf-safe; always runs. Advisory WARNING.
   const strFiles = project.files.filter(f => typeof f.content === "string").map(f => ({ path: f.path, content: f.content as string }));
   const tFileFindings: TextRefFinding[] = lintTextReferences({
-    files: strFiles, index: buildModTextIndex(strFiles), registeredLuaPaths: registeredX4MenuLuaPaths(uiManifest?.content),
+    files: strFiles,
+    index: buildModTextIndex(strFiles, opts.dependencyTextFiles),
+    registeredLuaPaths: registeredX4MenuLuaPaths(uiManifest?.content),
   }).findings;
+  // #169: duplicate `<t id="...">` entries within the same page and language (advisory WARNING).
+  const tDuplicateFindings: DuplicateTextFinding[] = lintDuplicateTextEntries({ tFiles: strFiles }).findings;
   // B62b phase 2: translation coverage across the mod's own language files (corpus-verified 0-gap-safe).
   const tCoverageFindings: TranslationCoverageFinding[] = lintTranslationCoverage({ tFiles: strFiles }).findings;
 
@@ -1235,6 +1247,7 @@ export function runProjectValidation(
       waresContentWarnings: waresLintFindings.length,
       migrationWarnings: migrationFindings.length,
       tFileRefWarnings: tFileFindings.length,
+      tFileDuplicateWarnings: tDuplicateFindings.length,
       tFileCoverageWarnings: tCoverageFindings.length,
       factionRelationWarnings: factionFindings.length,
       godMacroWarnings: godFindings.length,
@@ -1267,6 +1280,7 @@ export function runProjectValidation(
     waresLint: { available: !!waresVocab, findings: waresLintFindings },
     migration: { findings: migrationFindings },
     tFileRefs: { findings: tFileFindings },
+    tFileDuplicates: { findings: tDuplicateFindings },
     tFileCoverage: { findings: tCoverageFindings },
     factionRelations: { findings: factionFindings },
     godMacros: { findings: godFindings },
@@ -1400,9 +1414,43 @@ function flattenProjectValidationRaw(result: ProjectValidationResult): FlatProje
     out.push({ severity: "warning", code: `tfile.${f.kind}`, filePath: f.filePath, sourceRef: `{${f.page},${f.id}}`,
       line: f.line, column: f.column, message: f.message });
   }
+  // #169: duplicate `<t id="...">` entries — advisory WARNING (never flips `ok`).
+  for (const f of result.tFileDuplicates.findings) {
+    out.push({
+      severity: "warning",
+      code: `tfile.${f.kind}`,
+      filePath: f.filePath,
+      sourceRef: `{${f.page},${f.id}}`,
+      ...(f.line !== undefined ? { line: f.line } : {}),
+      ...(f.column !== undefined ? { column: f.column } : {}),
+      ...(f.firstDefinedAt?.filePath ? {
+        target: {
+          file: f.firstDefinedAt.filePath,
+          line: f.firstDefinedAt.line ?? 1,
+          ...(f.firstDefinedAt.column !== undefined ? { column: f.firstDefinedAt.column } : {}),
+        },
+      } : {}),
+      message: f.message,
+    });
+  }
   // B62b phase 2: translation coverage — advisory WARNING.
   for (const f of result.tFileCoverage.findings) {
-    out.push({ severity: "warning", code: `tfile.${f.kind}`, filePath: `t/ (language ${f.language})`, sourceRef: `page ${f.page}`, message: f.message });
+    out.push({
+      severity: "warning",
+      code: `tfile.${f.kind}`,
+      filePath: `t/ (language ${f.language})`,
+      sourceRef: `page ${f.page}`,
+      ...(f.line !== undefined ? { line: f.line } : {}),
+      ...(f.column !== undefined ? { column: f.column } : {}),
+      ...(f.targetFilePath ? {
+        target: {
+          file: f.targetFilePath,
+          line: f.line ?? 1,
+          ...(f.column !== undefined ? { column: f.column } : {}),
+        },
+      } : {}),
+      message: f.message,
+    });
   }
   // B63/A1: factions.xml relations — advisory WARNING (never flips `ok`).
   for (const f of result.factionRelations.findings) {

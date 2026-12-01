@@ -15,9 +15,9 @@
  * Pure — the caller supplies the mod's files. Advisory WARNING.
  */
 
-import { DOMParser } from "@xmldom/xmldom";
+import { DOMParser, type Document as XmlDocument, type Element as XmlElement } from "@xmldom/xmldom";
 import { parseX4Lua as parseLua } from "./x4LuaParser";
-import { createSourcePositionLocator } from "./xmlSourceSpans";
+import { createSourcePositionLocator, createXmlNodePositionLocator } from "./xmlSourceSpans";
 import { maskXmlOpaqueMarkup, scanXmlTagTokens } from "../../shared/xmlMarkup";
 import { normalizeX4UiSourcePath } from "./x4UiSourceBundle";
 
@@ -43,11 +43,15 @@ export interface TFileLintResult {
   summary: { refsChecked: number; ownedPages: number; findings: number };
 }
 
-function parse(content: string | null): Document | null {
+function parse(content: string | null): XmlDocument | null {
   if (!content || !content.trim()) return null;
   try {
-    const doc = new DOMParser({ onError: () => { /* tolerate */ } }).parseFromString(content, "text/xml");
-    return doc && doc.documentElement ? (doc as unknown as Document) : null;
+    const normalized = content.replace(/^\uFEFF/, "").replace(/[\u0085\u2028\u2029]/g, " ");
+    const doc = new DOMParser({
+      normalizeLineEndings: s => s.replace(/\r\n?/g, "\n"),
+      onError: () => { /* tolerate */ },
+    }).parseFromString(normalized, "text/xml");
+    return doc && doc.documentElement ? doc : null;
   } catch { return null; }
 }
 
@@ -55,17 +59,27 @@ function isTFile(path: string): boolean {
   return /(^|\/)t\/[^/]+\.xml$/i.test(path.replace(/\\/g, "/"));
 }
 
-/** XML files that can contain {page,id} references, excluding the text definitions. */
+/** XML files that can contain {page,id}, <text page line>, or readtext.{page}.{id} references, excluding t-files. */
 function referencesText(path: string): boolean {
   const p = path.replace(/\\/g, "/").toLowerCase();
   if (isTFile(path)) return false;
-  return /(^|\/)(md|aiscripts)\/[^/]+\.xml$/.test(p)
-    || /(^|\/)libraries\/[^/]+\.xml$/.test(p)
+  return /(^|\/)(md|aiscripts|libraries|assets|maps)\/.+\.xml$/.test(p)
     || p === "content.xml" || p.endsWith("/content.xml");
 }
 
-/** Build the mod's owned-text index from its t-files (any/all languages merged). */
-export function buildModTextIndex(tFiles: Array<{ path: string; content: string }>): ModTextIndex {
+function directElementChildren(parent: XmlElement, tagName?: string): XmlElement[] {
+  const out: XmlElement[] = [];
+  for (let child = parent.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 1 && (!tagName || (child as XmlElement).tagName === tagName)) out.push(child as XmlElement);
+  }
+  return out;
+}
+
+/** Build the mod's owned-text index from its t-files (any/all languages merged), optionally merging inherited dependency entries for owned pages. */
+export function buildModTextIndex(
+  tFiles: Array<{ path: string; content: string }>,
+  dependencyTFiles?: Array<{ path: string; content: string }>,
+): ModTextIndex {
   const ownedPages = new Set<string>();
   const entries = new Map<string, Set<string>>();
   for (const f of tFiles) {
@@ -86,21 +100,40 @@ export function buildModTextIndex(tFiles: Array<{ path: string; content: string 
       }
     }
   }
+  if (dependencyTFiles && ownedPages.size > 0) {
+    for (const f of dependencyTFiles) {
+      if (!isTFile(f.path) || typeof f.content !== "string") continue;
+      const doc = parse(f.content);
+      if (!doc) continue;
+      const pages = doc.getElementsByTagName("page");
+      for (let i = 0; i < pages.length; i++) {
+        const pid = pages[i].getAttribute("id");
+        if (!pid || !ownedPages.has(pid)) continue;
+        let set = entries.get(pid);
+        if (!set) { set = new Set(); entries.set(pid, set); }
+        const ts = pages[i].getElementsByTagName("t");
+        for (let j = 0; j < ts.length; j++) {
+          const tid = ts[j].getAttribute("id");
+          if (tid) set.add(tid);
+        }
+      }
+    }
+  }
   return { ownedPages, entries };
 }
 
 const TEXT_REF_RE = /\{\s*(\d+)\s*,\s*(\d+)\s*\}/g;
+const READTEXT_EXPR_RE = /\breadtext\.\{\s*(\d+)\s*\}\.\{\s*(\d+)\s*\}/gi;
+const TEXT_TAG_RE = /<(?:text|speak|add_npc_line|set_object_name|set_object_description|set_world_name|set_world_population|set_world_settlements)\b([^>]*?)\/?>/gi;
 const MAX_REFS = 20000;
 
 /**
- * Blank out things that contain example `{page,id}` text but are NOT live references, so they never
- * cry wolf: XML comments, AND X4's `comment="…"` developer-note attribute (used heavily in vanilla to
- * document, e.g. `comment="…purchase '{20103,61301}'."`). Newlines are preserved so line numbers hold.
+ * Blank out comments, CDATA blocks, and X4's `comment="…"` / `comment='…'` developer-note attributes
+ * with same-length spaces while preserving newlines so original UTF-16 source coordinates remain exact.
  */
 function stripComments(xml: string): string {
-  return String(xml || "")
-    .replace(/<!--[\s\S]*?-->/g, m => m.replace(/[^\n]/g, " "))
-    .replace(/\bcomment\s*=\s*"[^"]*"/gi, m => m.replace(/[^\n]/g, " "));
+  const masked = maskXmlOpaqueMarkup(String(xml || ""));
+  return masked.replace(/\bcomment\s*=\s*(?:"[^"]*"|'[^']*')/gi, m => m.replace(/[^\n]/g, " "));
 }
 
 export interface LintTextRefsInput {
@@ -366,22 +399,105 @@ export function lintTextReferences(input: LintTextRefsInput): TFileLintResult {
     }
     if (!referencesText(f.path)) continue;
     const text = stripComments(f.content);
+    const locate = createSourcePositionLocator(f.content);
     let m: RegExpExecArray | null;
     TEXT_REF_RE.lastIndex = 0;
     while ((m = TEXT_REF_RE.exec(text)) !== null && refsChecked < MAX_REFS) {
-      addReference(f.path, m[1], m[2]);
+      addReference(f.path, m[1], m[2], locate(m.index));
+    }
+    READTEXT_EXPR_RE.lastIndex = 0;
+    while ((m = READTEXT_EXPR_RE.exec(text)) !== null && refsChecked < MAX_REFS) {
+      addReference(f.path, m[1], m[2], locate(m.index));
+    }
+    TEXT_TAG_RE.lastIndex = 0;
+    while ((m = TEXT_TAG_RE.exec(text)) !== null && refsChecked < MAX_REFS) {
+      const attrs = m[1];
+      const pm = /(?:^|\s)page\s*=\s*(?:"\s*(\d+)\s*"|'\s*(\d+)\s*')/i.exec(attrs);
+      const lm = /(?:^|\s)line\s*=\s*(?:"\s*(\d+)\s*"|'\s*(\d+)\s*')/i.exec(attrs);
+      if (pm && lm) {
+        addReference(f.path, pm[1] ?? pm[2], lm[1] ?? lm[2], locate(m.index));
+      }
     }
   }
   return { findings, summary: { refsChecked, ownedPages: index.ownedPages.size, findings: findings.length } };
 }
 
+export interface DuplicateTextFinding {
+  filePath: string;
+  language: string;
+  page: string;
+  id: string;
+  scope: "same_file" | "cross_file";
+  kind: "duplicate_text_entry";
+  line?: number;
+  column?: number;
+  firstDefinedAt?: { filePath: string; line?: number; column?: number };
+  message: string;
+}
+
+/** Detect duplicate `<t id="...">` entries within the same page and language (same file or across t-files). */
+export function lintDuplicateTextEntries(input: {
+  tFiles: Array<{ path: string; content: string }>;
+}): { findings: DuplicateTextFinding[]; summary: { checkedEntries: number; findings: number } } {
+  const sorted = [...input.tFiles]
+    .filter(f => isTFile(f.path) && typeof f.content === "string")
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const findings: DuplicateTextFinding[] = [];
+  // langKey -> `${pageId}\0${tId}` -> first location
+  const seenByLang = new Map<string, Map<string, { filePath: string; line?: number; column?: number }>>();
+  let checkedEntries = 0;
+
+  for (const f of sorted) {
+    const doc = parse(f.content);
+    if (!doc?.documentElement) continue;
+    const rootTag = doc.documentElement.tagName?.toLowerCase();
+    if (rootTag === "diff" || rootTag !== "language") continue;
+    const langKey = languageOf(f.path, f.content) ?? "default";
+    let seen = seenByLang.get(langKey);
+    if (!seen) { seen = new Map(); seenByLang.set(langKey, seen); }
+
+    const locator = createXmlNodePositionLocator(f.content.replace(/[\u0085\u2028\u2029]/g, " "));
+    const pageEls = directElementChildren(doc.documentElement, "page");
+    for (const pageEl of pageEls) {
+      const pid = pageEl.getAttribute?.("id");
+      if (!pid) continue;
+      for (const tEl of directElementChildren(pageEl, "t")) {
+        const tid = tEl.getAttribute?.("id");
+        if (!tid) continue;
+        checkedEntries++;
+        const offset = locator.offset(tEl);
+        const pos = offset !== undefined ? locator.locateRaw(offset) : undefined;
+        const entryKey = `${pid}\u0000${tid}`;
+        const prev = seen.get(entryKey);
+        if (!prev) {
+          seen.set(entryKey, { filePath: f.path, ...(pos ? { line: pos.line, column: pos.column } : {}) });
+          continue;
+        }
+        const scope = prev.filePath === f.path ? "same_file" : "cross_file";
+        const firstRef = prev.line ? `${prev.filePath}:${prev.line}` : prev.filePath;
+        findings.push({
+          filePath: f.path,
+          language: langKey,
+          page: pid,
+          id: tid,
+          scope,
+          kind: "duplicate_text_entry",
+          ...(pos ? { line: pos.line, column: pos.column } : {}),
+          firstDefinedAt: prev,
+          message: scope === "same_file"
+            ? `Page ${pid} (language ${langKey}): duplicate text entry <t id="${tid}"> in ${f.path} (first defined at ${firstRef}); later entries silently overwrite earlier ones.`
+            : `Page ${pid} (language ${langKey}): duplicate text entry <t id="${tid}"> in ${f.path} collides with ${firstRef}.`,
+        });
+      }
+    }
+  }
+  return { findings, summary: { checkedEntries, findings: findings.length } };
+}
+
 /* ------------------------------------------------------------------ *
- * B62b phase 2 — per-language translation coverage.
- * A page the mod defines in 2+ of its OWN language files, where one language
- * has fewer entries than the most-complete one, has an incomplete translation.
- * Corpus-verified cry-wolf-safe: vanilla's 477 multi-language pages have 0 gaps
- * (Egosoft fully translates), so a gap is a REAL gap, never noise. One SUMMARY
- * finding per (page, language) — not per entry — to keep it low-noise. Advisory.
+ * B62b phase 2 + #169 — per-language translation coverage (symmetric union + missing pages).
+ * Corpus-verified cry-wolf-safe: vanilla's 477 multi-language pages across 16 languages
+ * have 0 union gaps and 0 missing pages, so any gap in a multi-language mod is real.
  * ------------------------------------------------------------------ */
 
 export interface TranslationCoverageFinding {
@@ -390,6 +506,10 @@ export interface TranslationCoverageFinding {
   have: number;
   max: number;
   missing: number;
+  missingIds?: string[];
+  targetFilePath?: string;
+  line?: number;
+  column?: number;
   kind: "incomplete_translation";
   message: string;
 }
@@ -406,51 +526,154 @@ function languageOf(path: string, content: string): string | null {
   return lm ? String(parseInt(lm[1], 10)) : null;
 }
 
+interface LanguagePageCoverage {
+  ids: Set<string>;
+  filePath: string;
+  line?: number;
+  column?: number;
+}
+
 /** page id -> language id -> set of entry (t) ids defined for that page in that language. */
 export function buildLanguageCoverage(tFiles: Array<{ path: string; content: string }>): Map<string, Map<string, Set<string>>> {
+  return buildDetailedLanguageCoverage(tFiles).byPage;
+}
+
+function buildDetailedLanguageCoverage(tFiles: Array<{ path: string; content: string }>): {
+  languages: string[];
+  firstFileByLanguage: Map<string, string>;
+  byPage: Map<string, Map<string, Set<string>>>;
+  pageMeta: Map<string, Map<string, LanguagePageCoverage>>;
+} {
+  const sorted = [...tFiles]
+    .filter(f => isTFile(f.path) && typeof f.content === "string")
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const cov = new Map<string, Map<string, Set<string>>>();
-  for (const f of tFiles) {
-    if (!isTFile(f.path) || typeof f.content !== "string") continue;
+  const pageMeta = new Map<string, Map<string, LanguagePageCoverage>>();
+  const firstFileByLanguage = new Map<string, string>();
+  const languageSet = new Set<string>();
+
+  for (const f of sorted) {
     const lang = languageOf(f.path, f.content);
     if (!lang) continue;
     const doc = parse(f.content);
-    if (!doc) continue;
-    const pages = doc.getElementsByTagName("page");
-    for (let i = 0; i < pages.length; i++) {
-      const pid = pages[i].getAttribute("id");
+    if (!doc?.documentElement) continue;
+    if (doc.documentElement.tagName?.toLowerCase() === "diff") continue;
+    languageSet.add(lang);
+    if (!firstFileByLanguage.has(lang)) firstFileByLanguage.set(lang, f.path);
+
+    const locator = createXmlNodePositionLocator(f.content.replace(/[\u0085\u2028\u2029]/g, " "));
+    const pageEls = directElementChildren(doc.documentElement, "page");
+    for (const pageEl of pageEls) {
+      const pid = pageEl.getAttribute?.("id");
       if (!pid) continue;
       let byLang = cov.get(pid);
       if (!byLang) { byLang = new Map(); cov.set(pid, byLang); }
       let set = byLang.get(lang);
       if (!set) { set = new Set(); byLang.set(lang, set); }
-      const ts = pages[i].getElementsByTagName("t");
-      for (let j = 0; j < ts.length; j++) {
-        const tid = ts[j].getAttribute("id");
+
+      let metaByLang = pageMeta.get(pid);
+      if (!metaByLang) { metaByLang = new Map(); pageMeta.set(pid, metaByLang); }
+      let meta = metaByLang.get(lang);
+      if (!meta) {
+        const offset = locator.offset(pageEl);
+        const pos = offset !== undefined ? locator.locateRaw(offset) : undefined;
+        meta = { ids: set, filePath: f.path, ...(pos ? { line: pos.line, column: pos.column } : {}) };
+        metaByLang.set(lang, meta);
+      }
+
+      for (const tEl of directElementChildren(pageEl, "t")) {
+        const tid = tEl.getAttribute?.("id");
         if (tid) set.add(tid);
       }
     }
   }
-  return cov;
+  const languages = [...languageSet].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+  return { languages, firstFileByLanguage, byPage: cov, pageMeta };
 }
 
 export function lintTranslationCoverage(input: { tFiles: Array<{ path: string; content: string }> }): { findings: TranslationCoverageFinding[]; summary: { multiLangPages: number; findings: number } } {
-  const cov = buildLanguageCoverage(input.tFiles);
+  const { languages, firstFileByLanguage, byPage, pageMeta } = buildDetailedLanguageCoverage(input.tFiles);
   const findings: TranslationCoverageFinding[] = [];
+  if (languages.length < 2) {
+    return { findings, summary: { multiLangPages: 0, findings: 0 } };
+  }
   let multiLangPages = 0;
-  for (const [page, byLang] of cov) {
-    if (byLang.size < 2) continue; // need 2+ languages to have a coverage gap
+  const pageIds = [...byPage.keys()].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+  for (const page of pageIds) {
+    const byLang = byPage.get(page)!;
+    const unionIds = new Set<string>();
+    for (const set of byLang.values()) for (const id of set) unionIds.add(id);
+    if (unionIds.size === 0) continue;
     multiLangPages++;
-    const max = Math.max(...[...byLang.values()].map(s => s.size));
-    for (const [lang, set] of byLang) {
-      if (set.size < max) {
-        findings.push({
-          page, language: lang, have: set.size, max, missing: max - set.size, kind: "incomplete_translation",
-          message: `Page ${page}: language ${lang} has ${set.size} of ${max} text entries — ${max - set.size} line(s) present in your other language file(s) are not translated here (players in that language see the fallback text).`,
-        });
-      }
+    const sortedUnion = [...unionIds].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b));
+    const metaByLang = pageMeta.get(page);
+    for (const lang of languages) {
+      const haveSet = byLang.get(lang);
+      const haveCount = haveSet?.size ?? 0;
+      const missingList = sortedUnion.filter(id => !haveSet?.has(id));
+      if (missingList.length === 0) continue;
+      const pageInfo = metaByLang?.get(lang);
+      const targetFilePath = pageInfo?.filePath ?? firstFileByLanguage.get(lang);
+      const line = pageInfo?.line ?? 1;
+      const column = pageInfo?.column ?? 1;
+      const preview = missingList.slice(0, 5).map(id => `<t id="${id}">`).join(", ")
+        + (missingList.length > 5 ? `, +${missingList.length - 5} more` : "");
+      findings.push({
+        page,
+        language: lang,
+        have: haveCount,
+        max: sortedUnion.length,
+        missing: missingList.length,
+        missingIds: missingList.slice(0, 10),
+        ...(targetFilePath ? { targetFilePath } : {}),
+        line,
+        column,
+        kind: "incomplete_translation",
+        message: haveCount === 0
+          ? `Page ${page}: language ${lang} is missing this page entirely (${missingList.length} entry id(s) defined in other language file(s): ${preview}).`
+          : `Page ${page}: language ${lang} has ${haveCount} of ${sortedUnion.length} text entries across project languages — missing ${missingList.length}: ${preview}.`,
+      });
     }
   }
   return { findings, summary: { multiLangPages, findings: findings.length } };
+}
+
+export interface LocalisationInventory {
+  languages: string[];
+  ownedPages: string[];
+  definedEntriesCount: number;
+  refsChecked: number;
+  danglingRefs: TextRefFinding[];
+  duplicateEntries: DuplicateTextFinding[];
+  incompleteTranslations: TranslationCoverageFinding[];
+}
+
+/** Build a unified project-wide localisation inventory across missing refs, duplicates, and cross-language gaps. */
+export function buildLocalisationInventory(input: {
+  files: Array<{ path: string; content: string }>;
+  dependencyTFiles?: Array<{ path: string; content: string }>;
+  registeredLuaPaths?: ReadonlySet<string>;
+}): LocalisationInventory {
+  const index = buildModTextIndex(input.files, input.dependencyTFiles);
+  let definedEntriesCount = 0;
+  for (const entries of index.entries.values()) definedEntriesCount += entries.size;
+  const { languages } = buildDetailedLanguageCoverage(input.files);
+  const refs = lintTextReferences({
+    files: input.files,
+    index,
+    registeredLuaPaths: input.registeredLuaPaths,
+  });
+  const dups = lintDuplicateTextEntries({ tFiles: input.files });
+  const cov = lintTranslationCoverage({ tFiles: input.files });
+  return {
+    languages,
+    ownedPages: [...index.ownedPages].sort((a, b) => Number(a) - Number(b) || a.localeCompare(b)),
+    definedEntriesCount,
+    refsChecked: refs.summary.refsChecked,
+    danglingRefs: refs.findings,
+    duplicateEntries: dups.findings,
+    incompleteTranslations: cov.findings,
+  };
 }
 
 /* ------------------------------------------------------------------ *
@@ -587,6 +810,59 @@ export function runTFileLintSelftest() {
   // Language derived from filename even without a <language id> attribute.
   const covNoAttr = { path: "t/0002-l007.xml", content: `<language><page id="20201"><t id="1">x</t></page></language>` };
   ok("language_from_filename", lintTranslationCoverage({ tFiles: [covEn, covNoAttr] }).findings.some(f => f.language === "7"));
+
+  // --- #169: project-wide positioned refs, dependency inheritance, duplicates, symmetric coverage ---
+  const extSubXml = {
+    path: "md/sub/nested.xml",
+    content: `<mdscript name="Nested">\n  <cues>\n    <cue name="C">\n      <actions>\n        <set_value name="$s" exact="readtext.{20201}.{88}" comment='{20201,77}'/>\n        <text line="91" page="20201"/>\n        <speak page="20201" line="92"/>\n      </actions>\n    </cue>\n  </cues>\n</mdscript>`,
+  };
+  const assetXml = { path: "assets/props/sign.xml", content: `<macros><macro name="sign" description="{20201,79}"/></macros>` };
+  const mapXml = { path: "maps/sec.xml", content: `<sectors><sector name="{20201,76}"/><![CDATA[{20201,75}]]></sectors>` };
+  const posRefs = lintTextReferences({ files: [extSubXml, assetXml, mapXml], index: idx });
+  ok("positioned_xml_readtext_texttag_assets_maps",
+    posRefs.findings.length === 5
+    && posRefs.findings.some(f => f.id === "88" && f.line === 5 && (f.column ?? 0) > 1)
+    && posRefs.findings.some(f => f.id === "91" && f.line === 6 && (f.column ?? 0) > 1)
+    && posRefs.findings.some(f => f.id === "92" && f.line === 7 && (f.column ?? 0) > 1)
+    && posRefs.findings.some(f => f.filePath === "assets/props/sign.xml" && f.id === "79" && f.line === 1)
+    && posRefs.findings.some(f => f.filePath === "maps/sec.xml" && f.id === "76" && f.line === 1)
+    && !posRefs.findings.some(f => f.id === "77" || f.id === "75"),
+    JSON.stringify(posRefs.findings));
+
+  const inheritedIdx = buildModTextIndex([tfile], [{
+    path: "t/0001-l044.xml",
+    content: `<language id="44"><page id="20201"><t id="50">Dep</t></page></language>`,
+  }]);
+  ok("dependency_tfile_inheritance_for_owned_page",
+    lintTextReferences({ files: [{ path: "md/m.xml", content: `<a b="{20201,50}" c="{20201,51}"/>` }], index: inheritedIdx })
+      .findings.map(f => f.id).join(",") === "51");
+
+  const dupSame = { path: "t/0001-L044.xml", content: `<language id="44">\n  <page id="20201">\n    <t id="1">A</t>\n    <t id="1">B</t>\n  </page>\n</language>` };
+  const dupOther = { path: "t/0002-l044.xml", content: `<language id="44">\n  <page id="20201">\n    <t id="1">C</t>\n  </page>\n</language>` };
+  const dupDe = { path: "t/0001-L049.xml", content: `<language id="49">\n  <page id="20201">\n    <t id="1">D</t>\n  </page>\n</language>` };
+  const dupDiff = { path: "t/0001-l044.xml", content: `<diff><add sel="/language/page[@id='20201']"><t id="1">P</t></add></diff>` };
+  const dupRes = lintDuplicateTextEntries({ tFiles: [dupSame, dupOther, dupDe, dupDiff] });
+  ok("duplicate_text_entries_same_and_cross_file_language_scoped",
+    dupRes.findings.length === 2
+    && dupRes.findings.some(f => f.scope === "same_file" && f.line === 4 && f.firstDefinedAt?.line === 3)
+    && dupRes.findings.some(f => f.scope === "cross_file" && f.filePath === "t/0002-l044.xml" && f.firstDefinedAt?.filePath === "t/0001-L044.xml"),
+    JSON.stringify(dupRes.findings));
+
+  const symEn = { path: "t/0001-L044.xml", content: `<language id="44">\n  <page id="20201"><t id="1">a</t><t id="2">b</t></page>\n  <page id="20202"><t id="10">x</t></page>\n</language>` };
+  const symDe = { path: "t/0001-L049.xml", content: `<language id="49">\n  <page id="20201"><t id="1">a</t><t id="3">c</t></page>\n</language>` };
+  const symCov = lintTranslationCoverage({ tFiles: [symEn, symDe] });
+  ok("symmetric_diff_and_missing_page_coverage",
+    symCov.findings.length === 3
+    && symCov.findings.some(f => f.page === "20201" && f.language === "44" && f.missing === 1 && f.missingIds?.[0] === "3" && f.targetFilePath === "t/0001-L044.xml" && f.line === 2)
+    && symCov.findings.some(f => f.page === "20201" && f.language === "49" && f.missing === 1 && f.missingIds?.[0] === "2" && f.targetFilePath === "t/0001-L049.xml" && f.line === 2)
+    && symCov.findings.some(f => f.page === "20202" && f.language === "49" && f.have === 0 && f.missing === 1 && f.targetFilePath === "t/0001-L049.xml"),
+    JSON.stringify(symCov.findings));
+
+  const inv = buildLocalisationInventory({ files: [symEn, symDe, dupOther, extSubXml] });
+  ok("localisation_inventory_aggregates_all_signals",
+    inv.languages.join(",") === "44,49" && inv.ownedPages.includes("20201")
+    && inv.danglingRefs.length >= 2 && inv.duplicateEntries.length >= 1 && inv.incompleteTranslations.length >= 2,
+    JSON.stringify(inv));
 
   const passed = checks.filter(c => c.pass).length;
   return { allPassed: passed === checks.length, passed, total: checks.length, checks };
