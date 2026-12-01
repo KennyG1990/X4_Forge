@@ -333,8 +333,8 @@ export function runNativePerformanceChannelSelftest() {
     f.complete(); assert.deepEqual(f.sent, ['one', 'four']); assert.equal(q.status().droppedSnapshots, 2); q.retire();
   });
   check('guard can withdraw another queued item without dispatching it', () => {
-    const f = endpoint(); let q: NativePerformanceSendQueue;
-    q = createNativePerformanceSendQueue({ channel: f.channel }); q.enqueue(item('one'));
+    const f = endpoint();
+    const q: NativePerformanceSendQueue = createNativePerformanceSendQueue({ channel: f.channel }); q.enqueue(item('one'));
     q.enqueue({ ...item('two'), canDispatch: () => { assert(q.withdraw('three')); return true; } }); q.enqueue(item('three')); f.complete();
     assert.deepEqual(f.sent, ['one', 'two']); assert.equal(q.status().withdrawn, 1); q.retire();
   });
