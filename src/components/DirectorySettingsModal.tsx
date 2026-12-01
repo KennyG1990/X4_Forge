@@ -333,7 +333,7 @@ export default function DirectorySettingsModal({
         body: JSON.stringify({
           schemaDir,
           x4ReferenceRoot: referenceRoot.trim(),
-          readReferencesFromInstall: readFromInstall,
+          ...(isolatedScratch ? {} : { readReferencesFromInstall: readFromInstall }),
           ...(trimmedSnapshotTemp !== '' || savedSnapshotTemp !== '' ? { snapshotTempPath: trimmedSnapshotTemp } : {}),
           ...(isolatedScratch ? {} : {
             x4GamePath: gamePath.trim(),
@@ -716,7 +716,7 @@ export default function DirectorySettingsModal({
               placeholder="e.g. D:\X4 unpacked 9.00"
               className="w-full px-2 py-1.5 rounded bg-[#0F1115] border border-white/10 text-[11px] font-mono text-slate-300 focus:outline-none focus:border-sky-500"
             />
-            <label className="flex items-start gap-2 text-[11px] text-slate-300 font-sans" data-testid="read-references-from-install">
+            {!isolatedScratch && <label className="flex items-start gap-2 text-[11px] text-slate-300 font-sans" data-testid="read-references-from-install">
               <input
                 type="checkbox"
                 checked={readFromInstall}
@@ -733,7 +733,7 @@ export default function DirectorySettingsModal({
                   ? <span className="block text-sky-300" data-testid="install-references-progress">{resolved.referenceNote || 'Reading references from the game install…'}</span>
                   : (resolved?.referenceNote && resolved?.referenceSource !== 'install-catalogs' && readFromInstall && <span className="block text-amber-300">Not available: {resolved.referenceNote}</span>)}
               </span>
-            </label>
+            </label>}
 
             <div className="rounded border border-sky-500/25 bg-sky-500/[0.05] p-2.5 text-[11px] leading-relaxed text-slate-300">
               <div className="flex items-center justify-between gap-3">

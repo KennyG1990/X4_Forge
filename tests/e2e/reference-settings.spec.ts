@@ -55,7 +55,7 @@ test('Directory Settings presents one corpus root, measured coverage, and the cr
 
   const corpus = page.getByTestId('x4-corpus-settings');
   await expect(corpus.getByText('X4 Unpacked Game Corpus', { exact: true })).toBeVisible();
-  await expect(corpus.locator('input')).toHaveValue(unpackedRoot);
+  await expect(corpus.locator('input[type="text"]')).toHaveValue(unpackedRoot);
   await expect(corpus.getByText('1,028,384 discovered', { exact: true })).toBeVisible();
   await expect(corpus.getByText('88 grammar', { exact: true })).toBeVisible();
   await expect(corpus.getByText('9,884 canonical data', { exact: true })).toBeVisible();
@@ -272,7 +272,7 @@ test('Directory Settings displays Dev scratch pins and saves only reference path
   await expect(page.getByRole('button', { name: 'Extract schemas from my game install' })).toHaveCount(0);
   const schemaDir = 'C:\\ForgeDev\\schemas';
   await page.getByTestId('manual-xsd-settings').locator('input').fill(schemaDir);
-  await page.getByTestId('x4-corpus-settings').locator('input').fill(nextReferenceRoot);
+  await page.getByTestId('x4-corpus-settings').locator('input[type="text"]').fill(nextReferenceRoot);
   await page.getByRole('button', { name: 'Save Paths' }).click();
   await expect(page.getByText(/Saved\. Schema library reloaded/)).toBeVisible();
   expect(savedBody).toEqual({ schemaDir, x4ReferenceRoot: nextReferenceRoot });
@@ -309,7 +309,7 @@ test('Directory Settings shows owner profile paths without offering a path save'
   await page.goto('/');
   await openStudioAction(page, 'settings');
 
-  const reference = page.getByTestId('x4-corpus-settings').locator('input');
+  const reference = page.getByTestId('x4-corpus-settings').locator('input[type="text"]');
   await expect(reference).toHaveValue(unpackedRoot);
   await expect(reference).not.toBeEditable();
   await page.getByRole('button', { name: /Advanced fallback: manual XSD schema folder/ }).click();
