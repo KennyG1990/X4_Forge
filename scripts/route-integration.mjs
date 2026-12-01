@@ -5337,6 +5337,47 @@ async function main() {
       && deltaWarningRecord.json?.evidence?.coverage?.complete === true
       && deltaWarningRecord.json?.baselinePromotion?.recorded === true,
     JSON.stringify(deltaWarningRecord.json?.baselinePromotion));
+  const warningBaselineBytes = fs.readFileSync(baselineFile, 'utf8');
+  const deltaUnchanged = await req('POST', '/api/agent/project/validate', SESSION_TOKEN, { project: deltaWarningProject, detail: 'full' });
+  ok('validation_delta_consecutive_unchanged_run_keeps_warning_identities',
+    deltaUnchanged.status === 200 && deltaUnchanged.json?.ok === true
+      && deltaUnchanged.json?.validationDelta?.status === 'compared'
+      && deltaUnchanged.json?.validationDelta?.counts?.current > 0
+      && deltaUnchanged.json?.validationDelta?.counts?.baseline === deltaUnchanged.json?.validationDelta?.counts?.current
+      && deltaUnchanged.json?.validationDelta?.counts?.new === 0
+      && deltaUnchanged.json?.validationDelta?.counts?.resolved === 0
+      && deltaUnchanged.json?.validationDelta?.counts?.unchanged === deltaUnchanged.json?.validationDelta?.counts?.current
+      && deltaUnchanged.json?.validationDelta?.newWarnings?.length === 0
+      && deltaUnchanged.json?.validationDelta?.resolvedWarnings?.length === 0
+      && deltaUnchanged.json?.resultId === deltaWarningRecord.json?.resultId
+      && fs.readFileSync(baselineFile, 'utf8') === warningBaselineBytes,
+    JSON.stringify({ delta: deltaUnchanged.json?.validationDelta, resultIdMatch: deltaUnchanged.json?.resultId === deltaWarningRecord.json?.resultId }));
+  const stabilityProbeProject = {
+    id: 'validation_delta_stability_probe',
+    name: 'validation_delta_stability_probe',
+    files: [
+      { path: 'content.xml', kind: 'content', content: '<content id="validation_delta_stability_probe" name="Validation Delta Stability Probe" version="100"/>' },
+      { path: 't/0001-L044.xml', kind: 't', content: '<language id="44"><page id="20201"><t id="1">a</t><t id="2">b</t></page><page id="20202"><t id="1">c</t><t id="2">d</t></page></language>' },
+      { path: 't/0001-L049.xml', kind: 't', content: '<language id="49"><page id="20201"><t id="1">a</t></page><page id="20202"><t id="1">c</t></page></language>' },
+      { path: 't/0001-L033.xml', kind: 't', content: '<language id="33"><page id="20201"><t id="1">a</t></page></language>' },
+    ],
+  };
+  const stabilityRecord = await req('POST', '/api/agent/project/validate', SESSION_TOKEN, { project: stabilityProbeProject, recordBaseline: true });
+  const stabilityRepeat = await req('POST', '/api/agent/project/validate', SESSION_TOKEN, { project: stabilityProbeProject, detail: 'full' });
+  ok('validation_delta_multi_warning_consecutive_runs_zero_churn',
+    stabilityRecord.status === 200
+      && stabilityRecord.json?.baselinePromotion?.recorded === true
+      && stabilityRepeat.status === 200
+      && stabilityRepeat.json?.validationDelta?.status === 'compared'
+      && stabilityRepeat.json?.validationDelta?.counts?.current >= 3
+      && stabilityRepeat.json?.validationDelta?.counts?.baseline === stabilityRepeat.json?.validationDelta?.counts?.current
+      && stabilityRepeat.json?.validationDelta?.counts?.new === 0
+      && stabilityRepeat.json?.validationDelta?.counts?.resolved === 0
+      && stabilityRepeat.json?.validationDelta?.counts?.unchanged === stabilityRepeat.json?.validationDelta?.counts?.current
+      && stabilityRepeat.json?.validationDelta?.newWarnings?.length === 0
+      && stabilityRepeat.json?.validationDelta?.resolvedWarnings?.length === 0
+      && stabilityRepeat.json?.resultId === stabilityRecord.json?.resultId,
+    JSON.stringify({ record: stabilityRecord.json?.baselinePromotion, delta: stabilityRepeat.json?.validationDelta }));
   const deltaResolved = await req('POST', '/api/agent/project/validate', SESSION_TOKEN, { project: deltaBaseProject, detail: 'full' });
   ok('validation_delta_reports_resolved_warning',
     deltaResolved.status === 200 && deltaResolved.json?.validationDelta?.counts?.resolved > 0

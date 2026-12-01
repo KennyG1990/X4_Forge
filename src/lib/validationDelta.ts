@@ -655,6 +655,43 @@ export function runValidationDeltaSelftest() {
           && !bannerCurrent.includes('SUPERSEDED')
           && bannerSuperseded.includes('[SUPERSEDED by working source eeeeeeeeeeee]') },
     );
+    const stableWarnings: ValidationWarningInput[] = [
+      { severity: 'warning', code: 'MD_PITFALL.Test', filePath: 'MD\\Main.xml', sourceRef: 'CueA', line: 12, message: 'First MD warning' },
+      { severity: 'warning', code: 'lua.broad_package_path', filePath: './ui/Main.lua', sourceRef: { label: 'ui/main.lua:3' }, line: 3, message: 'Lua warning' },
+      { severity: 'warning', code: 'tfile.incomplete_translation', filePath: 't/ (language 49)', sourceRef: 'page 20201', message: 'Missing translation' },
+      { severity: 'warning', code: 'xsd.long_message', filePath: 'libraries/wares.xml', sourceRef: 'ware_a', line: 40, message: prefix + 'long_suffix' },
+    ];
+    const stableSnapshot = createValidationBaselineSnapshot('Example_Mod', hashA, stableWarnings, '2026-12-01T12:00:00.000Z');
+    const repeatedSameBytes: ValidationWarningInput[] = [
+      ...stableWarnings.slice().reverse().map(w => ({
+        ...w,
+        filePath: w.filePath === 'MD\\Main.xml' ? 'md/main.xml' : w.filePath === './ui/Main.lua' ? 'ui/main.lua' : w.filePath,
+        message: typeof w.message === 'string' ? `  ${w.message.replace(/ /g, '  ')}  ` : w.message,
+      })),
+    ];
+    const stableRepeat = compareValidationWarnings('example_mod', validationProjectContentHash(filesAReordered), repeatedSameBytes, { status: 'available', snapshot: stableSnapshot });
+    const stablePlusOne = compareValidationWarnings('example_mod', hashA, [
+      ...stableWarnings,
+      { severity: 'warning', code: 'tfile.missing_text_id', filePath: 'md/main.xml', sourceRef: '{90001,99}', line: 18, message: 'Missing text ID' },
+    ], { status: 'available', snapshot: stableSnapshot });
+    checks.push(
+      { name: 'consecutive unchanged multi-warning runs preserve all warning identities regardless of input order',
+        pass: stableSnapshot.warnings.length === 4
+          && stableRepeat.status === 'compared'
+          && stableRepeat.counts.current === 4
+          && stableRepeat.counts.baseline === 4
+          && stableRepeat.counts.new === 0
+          && stableRepeat.counts.resolved === 0
+          && stableRepeat.counts.unchanged === 4
+          && stableRepeat.newWarnings.length === 0
+          && stableRepeat.resolvedWarnings.length === 0 },
+      { name: 'adding a new warning alongside unchanged warnings reports exact 1 new and N unchanged',
+        pass: stablePlusOne.status === 'compared'
+          && stablePlusOne.counts.new === 1
+          && stablePlusOne.counts.resolved === 0
+          && stablePlusOne.counts.unchanged === 4
+          && stablePlusOne.newWarnings.length === 1 },
+    );
     return { pass: checks.every(check => check.pass), checks };
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
