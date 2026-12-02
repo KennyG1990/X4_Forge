@@ -367,6 +367,16 @@ The command reads the source tree read-only, strips declared dev/test files and 
 `content.xml`, validates the candidate + isolated `forge.checks.json` gates, builds and reopen-verifies the `<modId>/`
 ZIP, refuses any planted secret before writing to disk, stops on the first failure, and prints a SHA-256 bound receipt.
 
+### Read-only savegame witness queries
+
+Query an `.xml` or `.xml.gz` X4 savegame read-only for test witnesses (player ships, faction relations on Egosoft's UI
+scale, and known stations with buy offers; missing fields report `unavailable`, never guessed):
+
+```
+npm run save:witness -- "<save.xml.gz>" --query stations --owner-band ally --buys-ware hullparts --json
+npm run save:witness -- "<save.xml.gz>" --query ships --has-pilot false --min-crew 1 [--unpacked "<X4 unpacked>"] --json
+```
+
 ---
 
 ## 7. The discipline that matters most

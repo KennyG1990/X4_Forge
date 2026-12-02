@@ -101,6 +101,9 @@ jobs:
       - name: Prove manifest-driven release pipeline, secret scan, and receipt
         run: npm run test:release-command
 
+      - name: Prove streaming read-only savegame witness queries
+        run: npm run test:save-witness
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 
