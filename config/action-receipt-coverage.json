@@ -3744,10 +3744,27 @@
       ]
     },
     {
+      "id": "browser-output:src/components/BugReportModal.tsx",
+      "kind": "browser-output",
+      "owner": "sanitized troubleshooting evidence pack download",
+      "sourceRef": "config/durable-writers.json#/browserOutputs/1",
+      "integrationBatch": "W3B2",
+      "semanticClass": "external-publish",
+      "policy": "receipt-required",
+      "effects": [
+        "publish"
+      ],
+      "authorityScopes": [
+        "global",
+        "profile",
+        "workspace"
+      ]
+    },
+    {
       "id": "browser-output:src/components/BulkTransformPanel.tsx",
       "kind": "browser-output",
       "owner": "portable bulk transform recipe download",
-      "sourceRef": "config/durable-writers.json#/browserOutputs/3",
+      "sourceRef": "config/durable-writers.json#/browserOutputs/4",
       "integrationBatch": "W3B2",
       "semanticClass": "external-publish",
       "policy": "receipt-required",
@@ -3764,7 +3781,7 @@
       "id": "browser-output:src/components/ReleaseCenter.tsx",
       "kind": "browser-output",
       "owner": "verified Nexus and Steam artifact export",
-      "sourceRef": "config/durable-writers.json#/browserOutputs/1",
+      "sourceRef": "config/durable-writers.json#/browserOutputs/2",
       "integrationBatch": "W3B2",
       "semanticClass": "external-publish",
       "policy": "receipt-required",
@@ -3781,7 +3798,7 @@
       "id": "browser-output:src/components/X4UiSourceEditor.tsx",
       "kind": "browser-output",
       "owner": "native UI preview PNG download",
-      "sourceRef": "config/durable-writers.json#/browserOutputs/2",
+      "sourceRef": "config/durable-writers.json#/browserOutputs/3",
       "integrationBatch": "W3B2",
       "semanticClass": "external-publish",
       "policy": "receipt-required",

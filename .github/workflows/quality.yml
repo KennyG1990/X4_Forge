@@ -122,6 +122,9 @@ jobs:
       - name: Prove diff-aware faction starting-relations matrix
         run: npm run test:faction-matrix
 
+      - name: Prove sanitized troubleshooting evidence pack and symlink refusal
+        run: npm run test:evidence-pack
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 

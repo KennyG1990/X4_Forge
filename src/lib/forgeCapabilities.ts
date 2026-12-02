@@ -7004,6 +7004,7 @@ export const FORGE_UI_ACTION_PARITY_CENSUS: readonly ForgeUiActionParityRowV1[] 
     title: 'Show the directional faction starting-relations matrix and build a reviewed troubleshooting evidence pack from the IDE',
     status: 'partial',
     uiAnchors: [
+      'src/components/BugReportModal.tsx::evidence-pack-section',
       'src/components/WikiBrowser.tsx::faction-matrix-panel',
       'vscode-extension/src/supportCommands.ts::showFactionMatrix',
       'vscode-extension/src/supportCommands.ts::createEvidencePack',
@@ -7013,7 +7014,7 @@ export const FORGE_UI_ACTION_PARITY_CENSUS: readonly ForgeUiActionParityRowV1[] 
     mcpTools: [],
     coverage: { extensionCommands: ['x4forge.factionMatrix', 'x4forge.evidencePack'] },
     ownerIssue: '#19',
-    missingBehavior: 'Sidecar read-key routes (POST /api/reference/faction-matrix, POST /api/reference/evidence-pack) and the Studio Faction Relations panel in WikiBrowser are wired alongside the extension commands (shared/factionRelationMatrix.ts, shared/evidencePack.ts); MCP tool projections remain tracked on #91 and #88.',
+    missingBehavior: 'Sidecar read-key routes (POST /api/reference/faction-matrix, POST /api/reference/evidence-pack) and Studio surfaces (WikiBrowser Faction Relations and BugReportModal Evidence Pack) are wired alongside the extension commands (shared/factionRelationMatrix.ts, shared/evidencePack.ts); MCP tool projections remain tracked on #91 and #88.',
   },
   {
     id: 'files.bulk_transform.execute',

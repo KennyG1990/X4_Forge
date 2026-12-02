@@ -3847,6 +3847,12 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
           'Shell': typeof window !== 'undefined' && window.location.port === '3000' ? 'standalone (dev)' : `sidecar/packaged (port ${typeof window !== 'undefined' ? window.location.port : '?'})`,
           'Workspace': `${workspace.name} (${workspace.nodes.length} nodes / ${workspace.links.length} links)`,
         }}
+        modMetadata={{
+          forgeVersion: String(__APP_VERSION__),
+          modId: workspace.contentId || workspace.id,
+          modVersion: workspace.version,
+          sourceHash: readinessWorkspaceHash,
+        }}
       />
 
       {/* Selectable Compile Targets Confirmation Wizard Modal */}
