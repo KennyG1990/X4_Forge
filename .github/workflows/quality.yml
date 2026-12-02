@@ -119,6 +119,9 @@ jobs:
       - name: Prove X4 version migration advisor, repair preview, and refusal guards
         run: npm run test:migration-advisor
 
+      - name: Prove diff-aware faction starting-relations matrix
+        run: npm run test:faction-matrix
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 

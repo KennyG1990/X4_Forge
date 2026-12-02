@@ -32,6 +32,14 @@ import {
   Wand2,
 } from 'lucide-react';
 import { generateMDXML, type MDNode, type ModWorkspace } from '../types';
+import { compileDiffDocument } from '../lib/modCompiler';
+import {
+  buildFactionRelationMatrix,
+  renderFactionMatrixMarkdown,
+  type FactionCell,
+  type FactionMatrixSource,
+  type FactionRelationMatrix,
+} from '../../shared/factionRelationMatrix';
 import { WIKI_TOPICS, type WikiCategory, type WikiTopic } from '../lib/forgeKnowledge';
 import { MOD_PATTERNS, stampPatternIntoWorkspace } from '../lib/modPatterns';
 import { LUA_SNIPPETS, fillLuaSnippet, type LuaSnippetCategory } from '../lib/luaSnippets';
@@ -54,7 +62,8 @@ import DocsMarkdown from './docs/DocsMarkdown';
 
 export { WIKI_TOPICS, type WikiTopic };
 
-type LibrarySection = 'guides' | 'patterns' | 'lua' | 'recipes';
+type LibrarySection = 'guides' | 'patterns' | 'lua' | 'recipes' | 'factions';
+type FactionMatrixViewMode = 'grid' | 'asymmetric' | 'overridden' | 'markdown';
 
 const PATTERN_DOMAIN_FILTERS: ReadonlyArray<{ id: 'all' | PatternDomain; label: string }> = [
   { id: 'all', label: 'All' },
@@ -145,17 +154,67 @@ const GUIDE_CATEGORY_LABELS: Record<WikiCategory, string> = {
   reference: 'Reference',
 };
 
+function collectWorkspaceFactionSources(workspace?: ModWorkspace): FactionMatrixSource[] {
+  if (!workspace) return [];
+  const modPrefix = (workspace.contentId || 'workspace').trim() || 'workspace';
+  const sources: FactionMatrixSource[] = [];
+  const seen = new Set<string>();
+  const maybePushFile = (rawPath: string | undefined, content: string | undefined, encoding?: string, omitted?: boolean) => {
+    if (omitted || encoding === 'base64' || typeof content !== 'string' || !content.trim()) return;
+    const norm = String(rawPath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    const lower = norm.toLowerCase();
+    if (lower !== 'libraries/factions.xml' && !lower.endsWith('/libraries/factions.xml')) return;
+    if (seen.has(lower)) return;
+    seen.add(lower);
+    sources.push({ path: `${modPrefix}/${norm}`, xml: content });
+  };
+
+  for (const file of workspace.originalFiles || []) {
+    maybePushFile(file.path, file.content);
+  }
+  for (const file of workspace.passthroughFiles || []) {
+    maybePushFile(file.path, file.content, file.contentEncoding, file.omitted);
+  }
+
+  if (workspace.compileSettings?.patches !== false) {
+    const patches = (workspace.xmlPatches || []).filter(patch => {
+      if (patch.includeInBuild === false) return false;
+      const target = String(patch.targetFile || '').replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+      return target === 'libraries/factions.xml';
+    });
+    if (patches.length > 0) {
+      sources.push({
+        path: `${modPrefix}/libraries/factions.xml (XML Patches)`,
+        xml: compileDiffDocument(patches, 'libraries/factions.xml'),
+      });
+    }
+  }
+
+  return sources;
+}
+
+function factionCellTone(value: number): string {
+  if (value >= 0.5) return 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25';
+  if (value >= 0.1) return 'border-green-500/35 bg-green-500/10 text-green-200 hover:bg-green-500/20';
+  if (value > 0) return 'border-teal-500/35 bg-teal-500/10 text-teal-200 hover:bg-teal-500/20';
+  if (value <= -0.32) return 'border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25';
+  if (value < 0) return 'border-amber-500/35 bg-amber-500/12 text-amber-200 hover:bg-amber-500/22';
+  return 'border-[#334155] bg-[#161b24] text-[#cbd5e1] hover:border-[#3b82f6]/50';
+}
+
 const TAB_ITEMS: ReadonlyArray<{ id: LibrarySection; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'guides', label: 'Guides & Reference', icon: BookOpen },
   { id: 'patterns', label: 'MD Patterns', icon: Puzzle },
   { id: 'lua', label: 'Lua Snippets', icon: FileCode },
   { id: 'recipes', label: 'Starter Recipes', icon: Wand2 },
+  { id: 'factions', label: 'Faction Relations', icon: GitBranch },
 ];
 
 export default function WikiBrowser({
   selectedNode,
   setSelectedNode,
   setWorkspace,
+  workspace,
   onOpenBlueprint,
   focusPatternRequest,
 }: WikiBrowserProps) {
@@ -264,6 +323,171 @@ export default function WikiBrowser({
   const [recipeAnswersById, setRecipeAnswersById] = useState<Record<string, Record<string, string>>>({});
   const [confirmLoadRecipe, setConfirmLoadRecipe] = useState(false);
   const [recipeLoadedNotice, setRecipeLoadedNotice] = useState<string | null>(null);
+
+  const [includeWorkspaceMod, setIncludeWorkspaceMod] = useState(true);
+  const [factionMatrixMode, setFactionMatrixMode] = useState<FactionMatrixViewMode>('grid');
+  const [factionMatrixLoading, setFactionMatrixLoading] = useState(false);
+  const [factionMatrixError, setFactionMatrixError] = useState<string | null>(null);
+  const [factionMatrixResult, setFactionMatrixResult] = useState<{
+    matrix: FactionRelationMatrix;
+    markdown: string;
+    sourcePaths: string[];
+  } | null>(null);
+  const [selectedFactionCellKey, setSelectedFactionCellKey] = useState<string | null>(null);
+  const [factionRefreshNonce, setFactionRefreshNonce] = useState(0);
+
+  const workspaceFactionSources = useMemo(
+    () => collectWorkspaceFactionSources(workspace),
+    [workspace],
+  );
+
+  useEffect(() => {
+    if (section !== 'factions') return;
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const loadFactionMatrix = async () => {
+      setFactionMatrixLoading(true);
+      setFactionMatrixError(null);
+      try {
+        const refSources: FactionMatrixSource[] = [];
+        try {
+          const effRes = await fetch('/api/reference/effective-file?path=libraries%2Ffactions.xml', {
+            signal: controller.signal,
+          });
+          if (effRes.ok) {
+            const effData = await effRes.json() as {
+              content?: string;
+              sources?: Array<{ path?: string }>;
+            };
+            const listedPaths = Array.isArray(effData.sources)
+              ? effData.sources
+                .map(src => String(src?.path || '').trim())
+                .filter(Boolean)
+              : [];
+            if (listedPaths.length > 0) {
+              let readFailed = false;
+              for (const refPath of listedPaths) {
+                const fileRes = await fetch(`/api/reference/file?path=${encodeURIComponent(refPath)}`, {
+                  signal: controller.signal,
+                });
+                if (!fileRes.ok) {
+                  readFailed = true;
+                  break;
+                }
+                refSources.push({ path: refPath, xml: await fileRes.text() });
+              }
+              if (readFailed) {
+                refSources.length = 0;
+                if (typeof effData.content === 'string' && effData.content.trim()) {
+                  refSources.push({ path: 'libraries/factions.xml', xml: effData.content });
+                }
+              }
+            } else if (typeof effData.content === 'string' && effData.content.trim()) {
+              refSources.push({ path: 'libraries/factions.xml', xml: effData.content });
+            }
+          }
+        } catch (err) {
+          if ((err as { name?: string })?.name === 'AbortError') return;
+        }
+
+        const sources: FactionMatrixSource[] = [
+          ...refSources,
+          ...(includeWorkspaceMod ? workspaceFactionSources : []),
+        ];
+
+        if (sources.length === 0) {
+          if (!cancelled) {
+            setFactionMatrixResult(null);
+            setSelectedFactionCellKey(null);
+          }
+          return;
+        }
+
+        let matrix: FactionRelationMatrix;
+        let markdown: string;
+        try {
+          const matrixRes = await fetch('/api/reference/faction-matrix', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sources, markdown: true }),
+            signal: controller.signal,
+          });
+          if (matrixRes.ok) {
+            const data = await matrixRes.json() as {
+              matrix?: FactionRelationMatrix;
+              markdown?: string;
+            };
+            if (!data.matrix) {
+              throw new Error('Matrix response payload missing matrix field.');
+            }
+            matrix = data.matrix;
+            markdown = typeof data.markdown === 'string' ? data.markdown : renderFactionMatrixMarkdown(data.matrix);
+          } else {
+            matrix = buildFactionRelationMatrix(sources);
+            markdown = renderFactionMatrixMarkdown(matrix);
+          }
+        } catch (err) {
+          if ((err as { name?: string })?.name === 'AbortError') return;
+          matrix = buildFactionRelationMatrix(sources);
+          markdown = renderFactionMatrixMarkdown(matrix);
+        }
+
+        if (!cancelled) {
+          setFactionMatrixResult({
+            matrix,
+            markdown,
+            sourcePaths: sources.map(s => s.path),
+          });
+          setSelectedFactionCellKey(prev => {
+            if (!prev) return null;
+            const [from, to] = prev.split('>');
+            return matrix.cells.some(c => c.from === from && c.to === to) ? prev : null;
+          });
+        }
+      } catch (err) {
+        if (!cancelled && (err as { name?: string })?.name !== 'AbortError') {
+          setFactionMatrixError(err instanceof Error ? err.message : 'Unable to compute faction starting relations matrix.');
+        }
+      } finally {
+        if (!cancelled) setFactionMatrixLoading(false);
+      }
+    };
+
+    void loadFactionMatrix();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [section, includeWorkspaceMod, workspaceFactionSources, factionRefreshNonce]);
+
+  const factionMatrixCells = useMemo(() => {
+    const map = new Map<string, FactionCell>();
+    for (const cell of factionMatrixResult?.matrix.cells || []) {
+      map.set(`${cell.from}>${cell.to}`, cell);
+    }
+    return map;
+  }, [factionMatrixResult]);
+
+  const factionMatrixFilteredRows = useMemo(() => {
+    if (!factionMatrixResult) return { colIds: [] as string[], rowIds: [] as string[] };
+    const baseIds = factionMatrixResult.matrix.defined.length
+      ? factionMatrixResult.matrix.defined
+      : factionMatrixResult.matrix.factions;
+    const q = searchQuery.trim().toLowerCase();
+    const rowIds = q ? baseIds.filter(id => id.toLowerCase().includes(q)) : baseIds;
+    return { colIds: baseIds, rowIds };
+  }, [factionMatrixResult, searchQuery]);
+
+  const selectedFactionCell = useMemo(() => {
+    if (!selectedFactionCellKey) return null;
+    return factionMatrixCells.get(selectedFactionCellKey) ?? null;
+  }, [factionMatrixCells, selectedFactionCellKey]);
+
+  const selectedFactionReverseCell = useMemo(() => {
+    if (!selectedFactionCell) return null;
+    return factionMatrixCells.get(`${selectedFactionCell.to}>${selectedFactionCell.from}`) ?? null;
+  }, [factionMatrixCells, selectedFactionCell]);
 
   const filteredTopics = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -1623,6 +1847,407 @@ export default function WikiBrowser({
               </div>
             )}
           </main>
+        </div>
+      )}
+
+      {section === 'factions' && (
+        <div
+          id="faction-matrix-panel"
+          data-testid="faction-matrix-panel"
+          className="flex-1 min-h-0 flex flex-col overflow-y-auto p-4 md:p-5 bg-[#0c0e12] space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#262c36] bg-[#11141a] px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'grid', label: 'Matrix Grid' },
+                  { id: 'asymmetric', label: 'Asymmetric' },
+                  { id: 'overridden', label: 'Overridden' },
+                  { id: 'markdown', label: 'Markdown Export' },
+                ] as const
+              ).map(tab => {
+                const active = factionMatrixMode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    data-testid={`faction-matrix-mode-${tab.id}`}
+                    onClick={() => setFactionMatrixMode(tab.id)}
+                    className={`h-7 px-2.5 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'border-[#3b82f6]/50 bg-[#3b82f6]/15 text-[#93c5fd]'
+                        : 'border-[#262c36] bg-[#0a0c10] text-[#a0aab8] hover:text-[#eef2f7]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#cbd5e1] cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  data-testid="faction-matrix-include-workspace"
+                  checked={includeWorkspaceMod}
+                  onChange={e => setIncludeWorkspaceMod(e.target.checked)}
+                  className="accent-[#3b82f6]"
+                />
+                <span>Include workspace mod ({workspaceFactionSources.length})</span>
+              </label>
+
+              <button
+                type="button"
+                data-testid="faction-matrix-refresh-btn"
+                onClick={() => setFactionRefreshNonce(n => n + 1)}
+                disabled={factionMatrixLoading}
+                className="h-7 px-2.5 rounded-md border border-[#262c36] bg-[#0a0c10] hover:border-[#3b82f6]/40 inline-flex items-center gap-1.5 text-xs font-medium text-[#cbd5e1] hover:text-[#eef2f7] disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${factionMatrixLoading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          {factionMatrixError && (
+            <div className="rounded-md border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{factionMatrixError}</span>
+            </div>
+          )}
+
+          {!factionMatrixResult ? (
+            factionMatrixLoading ? (
+              <div className="rounded-lg border border-[#262c36] bg-[#11141a] p-6 text-center text-xs text-[#a0aab8]">
+                Loading faction relation sources in load order...
+              </div>
+            ) : (
+              <EmptyState
+                title="No faction definitions loaded"
+                description="Configure an X4 game or unpacked reference folder in Directory Settings, or include workspace libraries/factions.xml or XML patches targeting it."
+                icon={<GitBranch className="w-5 h-5" />}
+                dataTestId="faction-matrix-empty-state"
+              />
+            )
+          ) : (
+            <>
+              <div
+                data-testid="faction-matrix-coverage"
+                className="rounded-lg border border-[#262c36] bg-[#11141a] p-3.5 space-y-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusPill tone={factionMatrixResult.matrix.coverage.complete ? 'success' : 'warning'} dot>
+                      {factionMatrixResult.matrix.coverage.complete ? 'Complete' : 'Incomplete'}
+                    </StatusPill>
+                    <StatusPill tone="info">
+                      {factionMatrixResult.matrix.coverage.appliedDiffDocuments}/{factionMatrixResult.matrix.coverage.diffDocuments} diffs applied
+                    </StatusPill>
+                    <span className="text-xs text-[#cbd5e1]">
+                      {factionMatrixResult.matrix.defined.length} defined · {factionMatrixResult.matrix.cells.length} cells · {factionMatrixResult.matrix.asymmetric.length} asymmetric · {factionMatrixResult.matrix.oneSided.length} one-sided
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-mono text-[#687385]">
+                    {factionMatrixResult.sourcePaths.length} source document(s) in load order
+                  </span>
+                </div>
+                <p className="text-xs text-[#a0aab8] leading-relaxed">
+                  {factionMatrixResult.matrix.coverage.note} Starting gamestart values only (not live or save-game relations).{' '}
+                  <code className="text-[#cbd5e1]">-</code> means not defined (never 0); directional asymmetry (<code className="text-[#cbd5e1]">≠</code>) is legal and overwritten cells show <code className="text-[#cbd5e1]">*</code>.
+                </p>
+                {factionMatrixResult.matrix.referencedOnly.length > 0 && (
+                  <p className="text-[11px] text-amber-300">
+                    Referenced but not defined in supplied documents: {factionMatrixResult.matrix.referencedOnly.join(', ')}
+                  </p>
+                )}
+              </div>
+
+              {factionMatrixMode === 'grid' && (
+                <div className="space-y-4">
+                  {factionMatrixFilteredRows.rowIds.length === 0 ? (
+                    <div className="rounded-lg border border-[#262c36] bg-[#11141a] p-6 text-center space-y-2">
+                      <p className="text-xs text-[#a0aab8]">No factions match the current filter.</p>
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setSearchQuery('')}
+                          className="rounded-md border border-[#3b82f6]/40 bg-[#3b82f6]/15 px-3 py-1 text-xs font-medium text-[#93c5fd] hover:bg-[#3b82f6]/25 cursor-pointer"
+                        >
+                          Reset search
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="rounded-lg border border-[#262c36] bg-[#0a0c10] overflow-auto max-h-[540px]">
+                      <table
+                        data-testid="faction-matrix-grid"
+                        className="w-full border-collapse text-[11px] font-mono"
+                      >
+                        <thead className="sticky top-0 z-20 bg-[#11141a]">
+                          <tr>
+                            <th className="sticky left-0 z-30 border-b border-r border-[#262c36] bg-[#11141a] px-2.5 py-2 text-left text-[#93c5fd] whitespace-nowrap">
+                              from \ to
+                            </th>
+                            {factionMatrixFilteredRows.colIds.map(colId => (
+                              <th
+                                key={colId}
+                                className="border-b border-r border-[#262c36]/80 px-2 py-2 text-center font-semibold text-[#cbd5e1] whitespace-nowrap"
+                              >
+                                {colId}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {factionMatrixFilteredRows.rowIds.map(fromId => (
+                            <tr key={fromId} className="hover:bg-[#11141a]/60">
+                              <th className="sticky left-0 z-10 border-b border-r border-[#262c36] bg-[#11141a] px-2.5 py-1.5 text-left font-semibold text-[#eef2f7] whitespace-nowrap">
+                                {fromId}
+                              </th>
+                              {factionMatrixFilteredRows.colIds.map(toId => {
+                                if (fromId === toId) {
+                                  return (
+                                    <td
+                                      key={toId}
+                                      className="border-b border-r border-[#262c36]/60 px-2 py-1 text-center text-[#475569] bg-[#0a0c10]"
+                                    >
+                                      —
+                                    </td>
+                                  );
+                                }
+                                const cell = factionMatrixCells.get(`${fromId}>${toId}`);
+                                const reverse = factionMatrixCells.get(`${toId}>${fromId}`);
+                                const isAsym = Boolean(cell && reverse && reverse.value !== cell.value);
+                                const isSelected = selectedFactionCellKey === `${fromId}>${toId}`;
+                                return (
+                                  <td
+                                    key={toId}
+                                    className="border-b border-r border-[#262c36]/60 p-1 text-center whitespace-nowrap"
+                                  >
+                                    {cell ? (
+                                      <button
+                                        type="button"
+                                        data-testid={`faction-cell-${fromId}-${toId}`}
+                                        onClick={() => setSelectedFactionCellKey(`${fromId}>${toId}`)}
+                                        title={`${fromId} → ${toId}: ${cell.value} (${cell.source.path}:${cell.source.line})`}
+                                        className={`w-full min-w-[54px] px-1.5 py-0.5 rounded border text-[11px] font-mono transition-colors cursor-pointer ${factionCellTone(cell.value)} ${isSelected ? 'ring-2 ring-[#3b82f6]' : ''}`}
+                                      >
+                                        <span>{cell.value}</span>
+                                        {cell.overridden.length > 0 && <span className="ml-0.5 text-amber-300">*</span>}
+                                        {isAsym && <span className="ml-0.5 text-sky-300">≠</span>}
+                                      </button>
+                                    ) : (
+                                      <span
+                                        data-testid={`faction-cell-${fromId}-${toId}`}
+                                        title={`${fromId} → ${toId}: not defined (not 0)`}
+                                        className="inline-block min-w-[54px] py-0.5 text-[#475569]"
+                                      >
+                                        -
+                                      </span>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {selectedFactionCell && (
+                    <div
+                      data-testid="faction-matrix-cell-inspector"
+                      className="rounded-lg border border-[#3b82f6]/40 bg-[#11141a] p-4 space-y-2.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-semibold text-[#eef2f7]">
+                          <span className="font-mono text-[#93c5fd]">{selectedFactionCell.from}</span>
+                          {' → '}
+                          <span className="font-mono text-[#93c5fd]">{selectedFactionCell.to}</span>
+                          {' = '}
+                          <span className="font-mono">{selectedFactionCell.value}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFactionCellKey(null)}
+                          className="text-[11px] text-[#a0aab8] hover:text-[#eef2f7] cursor-pointer"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
+                        <div className="rounded border border-[#262c36] bg-[#0a0c10] px-2.5 py-2">
+                          <span className="text-[#687385]">Winning source: </span>
+                          <span className="font-mono text-[#cbd5e1]">
+                            {selectedFactionCell.source.path}:{selectedFactionCell.source.line}
+                          </span>
+                        </div>
+                        <div className="rounded border border-[#262c36] bg-[#0a0c10] px-2.5 py-2">
+                          <span className="text-[#687385]">Reverse ({selectedFactionCell.to} → {selectedFactionCell.from}): </span>
+                          <span className="font-mono text-[#cbd5e1]">
+                            {selectedFactionReverseCell
+                              ? `${selectedFactionReverseCell.value} (${selectedFactionReverseCell.source.path}:${selectedFactionReverseCell.source.line})${selectedFactionReverseCell.value !== selectedFactionCell.value ? ' · Asymmetric (legal)' : ''}`
+                              : 'not defined (not 0)'}
+                          </span>
+                        </div>
+                      </div>
+                      {selectedFactionCell.overridden.length > 0 && (
+                        <div className="rounded border border-amber-500/30 bg-amber-500/5 px-3 py-2 space-y-1">
+                          <div className="text-[11px] font-semibold text-amber-300">
+                            Overridden earlier definitions ({selectedFactionCell.overridden.length})
+                          </div>
+                          <ul className="space-y-0.5 text-[11px] font-mono text-[#cbd5e1]">
+                            {selectedFactionCell.overridden.map((prior, idx) => (
+                              <li key={`${prior.path}:${prior.line}:${idx}`}>
+                                {prior.value} at {prior.path}:{prior.line}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {factionMatrixMode === 'asymmetric' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="rounded-lg border border-[#262c36] bg-[#11141a] p-4 space-y-2.5">
+                    <h4 className="text-xs font-semibold text-[#eef2f7]">
+                      Asymmetric pairs ({factionMatrixResult.matrix.asymmetric.length})
+                    </h4>
+                    {factionMatrixResult.matrix.asymmetric.length === 0 ? (
+                      <p className="text-xs text-[#687385]">No bidirectional asymmetric pairs in supplied sources.</p>
+                    ) : (
+                      <ul className="space-y-1.5 max-h-96 overflow-y-auto text-xs font-mono">
+                        {factionMatrixResult.matrix.asymmetric.map(pair => (
+                          <li key={`${pair.a}>${pair.b}`}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedFactionCellKey(`${pair.a}>${pair.b}`);
+                                setFactionMatrixMode('grid');
+                              }}
+                              className="w-full text-left rounded border border-[#262c36] bg-[#0a0c10] hover:border-[#3b82f6]/45 px-2.5 py-1.5 text-[#cbd5e1] cursor-pointer"
+                            >
+                              {pair.a} → {pair.b}: <span className="text-[#93c5fd]">{pair.ab}</span> · {pair.b} → {pair.a}: <span className="text-amber-300">{pair.ba}</span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-[#262c36] bg-[#11141a] p-4 space-y-2.5">
+                    <h4 className="text-xs font-semibold text-[#eef2f7]">
+                      One-sided relations ({factionMatrixResult.matrix.oneSided.length})
+                    </h4>
+                    {factionMatrixResult.matrix.oneSided.length === 0 ? (
+                      <p className="text-xs text-[#687385]">Every defined relation has a defined reverse cell.</p>
+                    ) : (
+                      <ul className="space-y-1.5 max-h-96 overflow-y-auto text-xs font-mono">
+                        {factionMatrixResult.matrix.oneSided.map(item => (
+                          <li key={`${item.from}>${item.to}`}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedFactionCellKey(`${item.from}>${item.to}`);
+                                setFactionMatrixMode('grid');
+                              }}
+                              className="w-full text-left rounded border border-[#262c36] bg-[#0a0c10] hover:border-[#3b82f6]/45 px-2.5 py-1.5 text-[#cbd5e1] cursor-pointer"
+                            >
+                              {item.from} → {item.to}: <span className="text-[#93c5fd]">{item.value}</span> (reverse not defined)
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {factionMatrixMode === 'overridden' && (
+                <div className="space-y-4">
+                  <div className="rounded-lg border border-[#262c36] bg-[#11141a] p-4 space-y-2.5">
+                    <h4 className="text-xs font-semibold text-[#eef2f7]">
+                      Overridden relation cells ({factionMatrixResult.matrix.cells.filter(c => c.overridden.length > 0).length})
+                    </h4>
+                    {factionMatrixResult.matrix.cells.filter(c => c.overridden.length > 0).length === 0 ? (
+                      <p className="text-xs text-[#687385]">No earlier relation cells were replaced across the loaded sources.</p>
+                    ) : (
+                      <ul className="space-y-1.5 max-h-80 overflow-y-auto text-xs font-mono">
+                        {factionMatrixResult.matrix.cells
+                          .filter(c => c.overridden.length > 0)
+                          .map(c => (
+                            <li
+                              key={`${c.from}>${c.to}`}
+                              className="rounded border border-[#262c36] bg-[#0a0c10] px-3 py-2 text-[#cbd5e1]"
+                            >
+                              <div className="text-[#eef2f7]">
+                                {c.from} → {c.to} = <span className="text-emerald-300">{c.value}</span> ({c.source.path}:{c.source.line})
+                              </div>
+                              <div className="text-[11px] text-[#a0aab8]">
+                                Replaced: {c.overridden.map(o => `${o.value} at ${o.path}:${o.line}`).join(' → ')}
+                              </div>
+                            </li>
+                          ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {factionMatrixResult.matrix.coverage.diffFindings.length > 0 && (
+                    <div className="rounded-lg border border-[#262c36] bg-[#11141a] p-4 space-y-2">
+                      <h4 className="text-xs font-semibold text-[#eef2f7]">
+                        Diff application notes ({factionMatrixResult.matrix.coverage.diffFindings.length})
+                      </h4>
+                      <ul className="space-y-1 max-h-64 overflow-y-auto text-[11px] font-mono">
+                        {factionMatrixResult.matrix.coverage.diffFindings.map((f, idx) => (
+                          <li
+                            key={`${f.file}:${f.line}:${f.code}:${idx}`}
+                            className={`rounded border px-2.5 py-1.5 ${
+                              f.severity === 'error'
+                                ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                                : f.severity === 'warning'
+                                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                                  : 'border-[#262c36] bg-[#0a0c10] text-[#a0aab8]'
+                            }`}
+                          >
+                            [{f.severity.toUpperCase()}] {f.file}:{f.line} ({f.code}): {f.message}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {factionMatrixMode === 'markdown' && (
+                <div className="rounded-lg border border-[#262c36] bg-[#0a0c10] overflow-hidden">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#262c36] bg-[#11141a] px-3 py-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#a0aab8]">
+                      <FileCode className="w-3.5 h-3.5 text-[#93c5fd]" />
+                      Directional Faction Starting Relations Markdown
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(factionMatrixResult.markdown).catch(() => {});
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#262c36] bg-[#0c0e12] hover:border-[#3b82f6]/50 px-2.5 py-1 text-[11px] font-medium text-[#cbd5e1] hover:text-[#eef2f7] transition-colors cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy</span>
+                    </button>
+                  </div>
+                  <pre className="p-3.5 text-xs font-mono leading-relaxed whitespace-pre-wrap overflow-x-auto select-text text-[#cbd5e1]">
+                    <code>{factionMatrixResult.markdown}</code>
+                  </pre>
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
     </div>

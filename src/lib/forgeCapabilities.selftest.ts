@@ -681,7 +681,7 @@ export async function runForgeCapabilitiesSelftest(): Promise<{ pass: boolean; c
       builtCensus.summary.totalActions === FORGE_UI_ACTION_PARITY_CENSUS.length &&
       builtCensus.summary.available === 25 &&
       builtCensus.summary.approvalRequired === 2 &&
-      builtCensus.summary.missing === 7 &&
+      builtCensus.summary.missing === 6 &&
       builtCensus.summary.available + builtCensus.summary.approvalRequired + builtCensus.summary.partial + builtCensus.summary.missing === builtCensus.summary.totalActions &&
       builtCensus.summary.openGaps === builtCensus.summary.partial + builtCensus.summary.missing,
     censusErrors.join(' | ') || undefined);
