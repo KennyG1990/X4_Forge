@@ -139,6 +139,37 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
+      - name: Prove standalone CI validator runner and action safety
+        run: npm run test:ci-checker
+
+      - name: Prepare disposable fixture for composite x4-validate Action proof
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "x4-ci-action-fixture"
+          Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path (Join-Path $dir "md") -Force | Out-Null
+          '<?xml version="1.0" encoding="utf-8"?><content id="ci_action_probe" name="CI Action Probe" version="100" date="2026-12-01" save="0" enabled="1" />' | Set-Content (Join-Path $dir "content.xml") -Encoding UTF8
+          '<?xml version="1.0" encoding="utf-8"?><mdscript name="CiActionProbe"><cues><cue name="Root" namespace="this"><conditions><event_game_started /></conditions><actions><debug_text text="''ok''" chance="0" /></actions></cue></cues></mdscript>' | Set-Content (Join-Path $dir "md\ci_probe.xml") -Encoding UTF8
+
+      - name: Exercise composite x4-validate Action in hosted CI
+        uses: ./.github/actions/x4-validate
+        with:
+          mod-path: ${{ runner.temp }}/x4-ci-action-fixture
+          format: github
+          fail-on: error
+          read-only: 'true'
+          receipt-out: ${{ runner.temp }}/x4-ci-action-receipt.json
+
+      - name: Verify and clean up composite x4-validate Action receipt
+        shell: pwsh
+        run: |
+          $receiptPath = Join-Path $env:RUNNER_TEMP "x4-ci-action-receipt.json"
+          if (-not (Test-Path $receiptPath)) { throw "Missing CI action receipt at $receiptPath" }
+          $receipt = Get-Content $receiptPath -Raw | ConvertFrom-Json
+          if (-not $receipt.passed -or -not $receipt.validationOk) { throw "Expected passed=true validationOk=true, got passed=$($receipt.passed) validationOk=$($receipt.validationOk)" }
+          Remove-Item (Join-Path $env:RUNNER_TEMP "x4-ci-action-fixture") -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item $receiptPath -Force -ErrorAction SilentlyContinue
+
       - name: Prove Rust Slice 1 parity and validator oracles
         run: npm run test:rust-slice1
 

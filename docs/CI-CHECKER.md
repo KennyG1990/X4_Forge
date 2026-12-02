@@ -9,7 +9,7 @@ From a checkout of this repository:
 
 ```
 npm ci
-npm run build:cli          # writes dist/x4validate.cjs (one file, plain Node, about 1.4 MB)
+npm run build:cli          # writes dist/x4validate.cjs (one file, plain Node)
 node dist/x4validate.cjs <mod folder> [options]
 ```
 
@@ -24,6 +24,10 @@ During development you can skip the build: `npm run validate:mod -- <mod folder>
 | `--file <path>` (repeatable) | Check only the named files, in seconds. Paths are relative to the mod folder. Whole-mod checks (cross-file cues, MD/Lua coverage, project structure) are not judged on a subset; they are counted and never reported as a pass. |
 | `--unpacked <dir>` or `X4_REFERENCE_ROOT` | Unpacked X4 game files. Without them, game-object reference checks and the MD schema do not run, and the report says so (`coverage=incomplete`). |
 | `--additive-only` | Enforce that vanilla files are only extended by hooks. |
+| `--read-only` | Guarantee the validated directory or git worktree is never written to during validation. |
+| `--run-gates` | Run declared root `forge.checks.json` Python project gates in an isolated temporary directory. |
+| `--gates-parallel <1-8>` | Override `forge.checks.json` `maxParallelChecks` when `--run-gates` is enabled. |
+| `--receipt-out <file>` | Write the SHA-256 bound validation verdict receipt JSON to a path outside `<mod folder>`. |
 
 Exit codes: `0` passed, `1` failed the gate, `2` usage or load failure.
 
@@ -31,17 +35,17 @@ Exit codes: `0` passed, `1` failed the gate, `2` usage or load failure.
 
 - The mod folder (the repository itself).
 - Optionally an unpacked X4 corpus for full reference and schema checks. Game files are not distributed here;
-  provide your own cache or artifact. Tracked: #154 (read catalogs in place) will remove this step.
+  provide your own cache or artifact. Tracked: #154 (read catalogs in place) will expand catalog support further.
 
 ## Sample workflow
 
 `docs/examples/x4-mod-validate.yml` checks out the validator, builds the CLI and runs it with GitHub annotations.
-It has not yet been run in hosted CI by this repository; pin `FORGE_REF` to a reviewed tag or commit and treat the first
-run as the verification.
+Pin `FORGE_REF` to a reviewed release tag or commit SHA.
 
 ## Composite Action (not published to a marketplace)
 
-`.github/actions/x4-validate/action.yml` wraps the same CLI. Reference it by path and a pinned ref:
+`.github/actions/x4-validate/action.yml` wraps the same CLI through `scripts/x4validate-action-runner.mjs` and is
+exercised continuously in hosted GitHub Actions CI (`Quality`). Reference it by path and a pinned ref:
 
 ```yaml
 - uses: actions/checkout@v4
@@ -49,15 +53,19 @@ run as the verification.
   with:
     mod-path: .            # folder of the extension
     fail-on: error         # error | warning | info | hint
+    read-only: 'true'      # default true in CI
     # files: |             # optional: only these files (relative to mod-path)
     #   md/my_script.xml
     # unpacked: ${{ github.workspace }}/x4-unpacked
     # additive-only: 'true'
+    # run-gates: 'true'
+    # gates-parallel: '2'
+    # receipt-out: ${{ runner.temp }}/x4validate-receipt.json
 ```
 
-The action checks out nothing itself: it builds the checker from the repository it lives in (`npm ci`, `npm run build:cli`) and runs it. Inputs reach the shell only
-as environment variables. Verified locally by running the same argument assembly against a planted fixture (annotations with file and line, exit 1); it has not yet run in
-hosted CI, so treat the first run as the verification.
+The action checks out nothing itself: it builds the checker from the repository it lives in when needed and runs
+`scripts/x4validate-action-runner.mjs` directly via `node`. Inputs reach the shell only as environment variables
+(`INPUT_*`). Both `scripts/ci-checker.selftest.ts` and the hosted `Quality` workflow verify its execution end-to-end.
 
 ## Honest limits
 

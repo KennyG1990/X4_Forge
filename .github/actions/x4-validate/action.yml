@@ -1,8 +1,8 @@
 name: X4 Forge validate
-description: Run the X4 Forge validator (the Studio's validation engine) on an X4 mod folder in CI. Not published to a marketplace; reference it by path and a pinned ref.
+description: Run the X4 Forge validator (the Studio's validation engine) on an X4 mod folder in CI. Reference by path and a pinned ref.
 inputs:
   mod-path:
-    description: Folder of the extension to validate, relative to the workspace.
+    description: Folder of the extension to validate, relative to the workspace (or an absolute path).
     default: '.'
   files:
     description: Optional newline-separated files to check instead of the whole mod (relative to mod-path).
@@ -19,6 +19,18 @@ inputs:
   additive-only:
     description: Set to true to enforce that vanilla files are only extended by hooks.
     default: 'false'
+  read-only:
+    description: Enforce strictly read-only source validation without writing into mod-path.
+    default: 'true'
+  run-gates:
+    description: Set to true to run declared forge.checks.json project gates in an isolated temp folder.
+    default: 'false'
+  gates-parallel:
+    description: Optional concurrency override (1-8) when run-gates is true.
+    default: ''
+  receipt-out:
+    description: Optional path outside mod-path where the SHA-256 validation verdict receipt JSON is written.
+    default: ''
   node-version:
     description: Node version used to build and run the checker.
     default: '24'
@@ -32,24 +44,22 @@ runs:
       shell: bash
       working-directory: ${{ github.action_path }}/../../..
       run: |
-        npm ci
-        npm run build:cli
+        if [ ! -d node_modules ]; then npm ci; fi
+        if [ ! -f dist/x4validate.cjs ]; then npm run build:cli; fi
     - name: Validate
       shell: bash
       env:
-        MOD_PATH: ${{ inputs.mod-path }}
-        FILES: ${{ inputs.files }}
-        FORMAT: ${{ inputs.format }}
-        FAIL_ON: ${{ inputs.fail-on }}
-        UNPACKED: ${{ inputs.unpacked }}
-        ADDITIVE: ${{ inputs.additive-only }}
+        INPUT_MOD_PATH: ${{ inputs.mod-path }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_UNPACKED: ${{ inputs.unpacked }}
+        INPUT_ADDITIVE_ONLY: ${{ inputs.additive-only }}
+        INPUT_READ_ONLY: ${{ inputs.read-only }}
+        INPUT_RUN_GATES: ${{ inputs.run-gates }}
+        INPUT_GATES_PARALLEL: ${{ inputs.gates-parallel }}
+        INPUT_RECEIPT_OUT: ${{ inputs.receipt-out }}
         ACTION_ROOT: ${{ github.action_path }}/../../..
       run: |
-        # Inputs reach the shell only as environment variables, never interpolated into the script.
-        args=("$GITHUB_WORKSPACE/$MOD_PATH" --format "$FORMAT" --fail-on "$FAIL_ON")
-        if [ -n "$UNPACKED" ]; then args+=(--unpacked "$UNPACKED"); fi
-        if [ "$ADDITIVE" = "true" ]; then args+=(--additive-only); fi
-        while IFS= read -r file; do
-          if [ -n "$file" ]; then args+=(--file "$file"); fi
-        done <<< "$FILES"
-        node "$ACTION_ROOT/dist/x4validate.cjs" "${args[@]}"
+        # Inputs reach the script only through environment variables, never interpolated into the shell.
+        node "$ACTION_ROOT/scripts/x4validate-action-runner.mjs"

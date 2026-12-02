@@ -1,8 +1,7 @@
 # Sample workflow: gate a mod repository with the X4 Forge validator (no Studio needed).
 # Copy to <your mod repo>/.github/workflows/x4-validate.yml. Guide: docs/CI-CHECKER.md
 #
-# NOT yet run in a hosted CI by this repository: treat the first run as the verification and pin
-# FORGE_REF to a release tag or commit you have reviewed.
+# Pin FORGE_REF to a reviewed release tag or commit SHA.
 name: X4 mod validate
 on: [push, pull_request]
 
@@ -28,7 +27,7 @@ jobs:
           cache-dependency-path: .forge/package-lock.json
       - run: npm ci --prefix .forge
       - run: npm run build:cli --prefix .forge
-      # Whole mod. Annotations appear on the changed lines; exit 1 fails the job on any error.
-      - run: node .forge/dist/x4validate.cjs "$GITHUB_WORKSPACE" --format github --fail-on error
-      # Optional fast path on pull requests: only the files you touched.
-      # - run: node .forge/dist/x4validate.cjs "$GITHUB_WORKSPACE" --file md/my_script.xml --file aiscripts/order.my.xml --format github --fail-on error
+      # Whole mod in read-only mode. Annotations appear on changed lines; exit 1 fails on any error.
+      - run: node .forge/dist/x4validate.cjs "$GITHUB_WORKSPACE" --read-only --format github --fail-on error
+      # Optional fast path on pull requests: only the files you touched, or add --run-gates + --receipt-out.
+      # - run: node .forge/dist/x4validate.cjs "$GITHUB_WORKSPACE" --read-only --file md/my_script.xml --file aiscripts/order.my.xml --format github --fail-on error

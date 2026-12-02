@@ -76,6 +76,7 @@
     "test:module-scaffold": "tsx scripts/module-scaffold.selftest.ts",
     "test:balance-table": "tsx scripts/balance-table.selftest.ts",
     "test:save-witness": "tsx scripts/save-witness.selftest.ts",
+    "test:ci-checker": "tsx scripts/ci-checker.selftest.ts",
     "test:project-validation-overlay": "tsx scripts/project-validation-overlay.selftest.ts",
     "test:disk-authority": "tsx src/lib/workspaceSourceSync.selftest.ts",
     "test:reference-completeness": "tsx scripts/reference-completeness.selftest.ts",
