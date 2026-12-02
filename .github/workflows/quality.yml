@@ -113,6 +113,9 @@ jobs:
       - name: Prove shareable rebalance recipes and version rerun CLI
         run: npm run test:rebalance-recipes
 
+      - name: Prove diff-aware galaxy cluster, sector, zone, gate, and highway topology check
+        run: npm run test:highway-endpoints
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 
