@@ -2,7 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Copy, Loader2, Play, Plus, ShieldCheck, Trash2 } from 'lucide-react';
 import { sanitizeWorkspace, type ModWorkspace } from '../types';
 import type { BulkTransformOperation, BulkTransformOperationRule } from '../lib/bulkCorpusTransform';
-import { BULK_RECIPE_MAX_BYTES, BULK_RECIPE_MAX_OPERATIONS, readBulkTransformRecipe, writeBulkTransformRecipe } from '../lib/bulkTransformRecipe';
+import {
+  BUILT_IN_BULK_RECIPES,
+  BULK_RECIPE_MAX_BYTES,
+  BULK_RECIPE_MAX_OPERATIONS,
+  readBulkTransformRecipe,
+  suggestBulkRecipeFilename,
+  writeBulkTransformRecipe,
+} from '../lib/bulkTransformRecipe';
 import { workspaceContentHash, workspaceSnapshotHash } from '../lib/workspaceIdentity';
 import XPathInput from './XPathInput';
 
@@ -110,6 +117,11 @@ export default function BulkTransformPanel({ workspace, readWorkspaceBinding, se
   const [operations, setOperations] = useState<OperationDraft[]>(() => [guidedHull
     ? { ...newOperation(1), id: 'maximum-hull', selector: guidedHull.selector, operation: 'set', operand: guidedHull.currentValue }
     : newOperation(1)]);
+  const [recipeName, setRecipeName] = useState('');
+  const [recipeDescription, setRecipeDescription] = useState('');
+  const [recipeTags, setRecipeTags] = useState<string[] | undefined>(undefined);
+  const [recipeGameVersion, setRecipeGameVersion] = useState<string | undefined>(undefined);
+  const [selectedPresetId, setSelectedPresetId] = useState('');
   const [maxFiles, setMaxFiles] = useState(guidedHull ? 1 : 250);
   const [preview, setPreview] = useState<(PreviewPlan & { binding: BulkWorkspaceBinding }) | null>(null);
   const [busy, setBusy] = useState<'sample' | 'preview' | 'apply' | 'recipe' | null>(null);
@@ -183,15 +195,54 @@ export default function BulkTransformPanel({ workspace, readWorkspaceBinding, se
   const saveRecipe = () => {
     setError('');
     try {
-      const content = writeBulkTransformRecipe(rule);
+      const content = writeBulkTransformRecipe({
+        ...rule,
+        ...(recipeName.trim() ? { name: recipeName.trim() } : {}),
+        ...(recipeDescription.trim() ? { description: recipeDescription.trim() } : {}),
+        ...(recipeTags?.length ? { tags: recipeTags } : {}),
+        ...(recipeGameVersion?.trim() ? { gameVersion: recipeGameVersion.trim() } : {}),
+      });
       const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
       try {
         const link = document.createElement('a');
         link.href = url;
-        link.download = 'x4-bulk-transform.recipe.json';
+        link.download = suggestBulkRecipeFilename(recipeName);
         link.click();
       } finally { URL.revokeObjectURL(url); }
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Could not save the recipe.'); }
+  };
+
+  const applyPreset = (presetId: string) => {
+    if (!presetId) {
+      setSelectedPresetId('');
+      return;
+    }
+    const preset = BUILT_IN_BULK_RECIPES.find(candidate => candidate.id === presetId);
+    if (!preset) {
+      setSelectedPresetId('');
+      return;
+    }
+    if (preset.pathPrefix !== pathPrefix) setSamplePath('');
+    setSelectedPresetId(preset.id);
+    setRecipeName(preset.name);
+    setRecipeDescription(preset.description);
+    setRecipeTags([...preset.tags]);
+    setRecipeGameVersion(preset.gameVersion);
+    setPathPrefix(preset.pathPrefix);
+    setMaxFiles(preset.maxFiles);
+    setOperations(preset.operations.map(operation => ({
+      id: operation.id,
+      selector: operation.selector,
+      operation: operation.operation,
+      operand: String(Array.isArray(operation.operand) ? operation.operand[0] : operation.operand),
+      upperOperand: String(Array.isArray(operation.operand) ? operation.operand[1] : 2),
+      rounding: operation.rounding ?? 'none',
+      roundingIncrement: String(operation.roundingIncrement ?? 1),
+    })));
+    setPreview(null);
+    setError('');
+    setExpandedTarget(null);
+    setScrollTop(0);
   };
 
   const openRecipe = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -203,6 +254,11 @@ export default function BulkTransformPanel({ workspace, readWorkspaceBinding, se
       if (file.size > BULK_RECIPE_MAX_BYTES) throw new Error('A bulk transform recipe must be 2 MiB or smaller.');
       const recipe = readBulkTransformRecipe(await file.text());
       if (recipe.pathPrefix !== pathPrefix) setSamplePath('');
+      setSelectedPresetId('');
+      setRecipeName(recipe.name ?? '');
+      setRecipeDescription(recipe.description ?? '');
+      setRecipeTags(recipe.tags);
+      setRecipeGameVersion(recipe.gameVersion);
       setPathPrefix(recipe.pathPrefix);
       setMaxFiles(recipe.maxFiles);
       setOperations(recipe.operations.map(operation => ({
@@ -339,6 +395,43 @@ export default function BulkTransformPanel({ workspace, readWorkspaceBinding, se
           <button type="button" onClick={saveRecipe} disabled={busy !== null} className="rounded border border-[#262c36] bg-[#171b23] px-3 py-1.5 text-[11px] text-[#eef2f7] hover:border-blue-500/40 disabled:opacity-40 cursor-pointer">Save recipe</button>
           <button type="button" onClick={() => recipeInput.current?.click()} disabled={busy !== null} className="rounded border border-[#262c36] bg-[#171b23] px-3 py-1.5 text-[11px] text-[#eef2f7] hover:border-blue-500/40 disabled:opacity-40 cursor-pointer">Open recipe</button>
           <input ref={recipeInput} type="file" accept=".json,application/json" data-testid="bulk-recipe-file" onChange={openRecipe} hidden />
+        </div>
+        <label className="block mt-3 text-[11px] font-medium text-[#a0aab8]">Starter preset
+          <select
+            data-testid="bulk-preset-select"
+            aria-label="Starter rebalance preset"
+            value={selectedPresetId}
+            disabled={busy !== null}
+            onChange={event => applyPreset(event.target.value)}
+            className="mt-1 w-full rounded-md border border-[#262c36] bg-[#090b0f] px-2.5 py-1.5 text-xs text-[#eef2f7] focus:border-blue-500 focus:outline-none"
+          >
+            <option value="">Choose a starter preset…</option>
+            {BUILT_IN_BULK_RECIPES.map(preset => (
+              <option key={preset.id} value={preset.id}>{preset.name}</option>
+            ))}
+          </select>
+        </label>
+        <div className="mt-3 grid grid-cols-1 gap-2">
+          <input
+            data-testid="bulk-recipe-name"
+            aria-label="Recipe name"
+            maxLength={120}
+            value={recipeName}
+            disabled={busy !== null}
+            onChange={event => setRecipeName(event.target.value)}
+            placeholder="Optional shareable recipe name…"
+            className="w-full rounded-md border border-[#262c36] bg-[#090b0f] px-2.5 py-1.5 text-xs text-[#eef2f7] focus:border-blue-500 focus:outline-none"
+          />
+          <input
+            data-testid="bulk-recipe-description"
+            aria-label="Recipe description"
+            maxLength={1000}
+            value={recipeDescription}
+            disabled={busy !== null}
+            onChange={event => setRecipeDescription(event.target.value)}
+            placeholder="Optional notes or X4 version…"
+            className="w-full rounded-md border border-[#262c36] bg-[#090b0f] px-2.5 py-1.5 text-[11px] text-[#a0aab8] focus:border-blue-500 focus:outline-none"
+          />
         </div>
         <label className="block mt-4 text-[11px] font-medium text-[#a0aab8]">Corpus path scope</label>
         <input data-testid="bulk-path-prefix" value={pathPrefix} onChange={event => { setPathPrefix(event.target.value); setPreview(null); }} className="mt-1 w-full rounded-md border border-[#262c36] bg-[#090b0f] px-2.5 py-2 font-mono text-xs text-[#eef2f7] focus:border-blue-500 focus:outline-none" />

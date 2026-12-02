@@ -110,6 +110,9 @@ jobs:
       - name: Prove balance table editor, diff patch equivalence, and stale/scope guards
         run: npm run test:balance-table
 
+      - name: Prove shareable rebalance recipes and version rerun CLI
+        run: npm run test:rebalance-recipes
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 

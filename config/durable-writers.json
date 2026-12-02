@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "sourceFingerprint": "8d42ec7cb2abd7274c75b17997641139cde5d8269222a78d7ba4f4958b4101d5",
+  "sourceFingerprint": "7c89b807e32625f3c224bc7928e48603e7d218402a0ec0cb5ab4f361ab85f9d7",
   "policy": "Every raw production filesystem mutation source is count-pinned here. Authoritative files use atomic sibling promotion; stronger tree, archive, append-log, SQLite, retention, ephemeral, and fixture contracts remain explicit exceptions.",
   "writers": [
     {
