@@ -125,6 +125,9 @@ jobs:
       - name: Prove sanitized troubleshooting evidence pack and symlink refusal
         run: npm run test:evidence-pack
 
+      - name: Prove in-place catalog reader, lazy index, and install-corpus cache
+        run: npm run test:cat-reader && npm run test:install-corpus
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 

@@ -25,7 +25,7 @@ Legend: **Y** = offered per the cited source; **P** = partial; **-** = not offer
 
 | Capability | Egosoft tools (S1/S2) | X4CodeSense (S3) | X4 Customizer (S4) | x4-claude-toolkit (S5) | ioTools (S6) | X4 Forge Studio (S8) |
 |---|---|---|---|---|---|---|
-| Unpack / repack `.cat`/`.dat` | **Y** (catalog tool) | **Y** (read in place without extracting; writes new catalogs) | **Y** (pack/unpack utilities) | - | **Y** (wraps the official tool) | **P**: deploys catalog format; reference checks need an unpacked corpus |
+| Unpack / repack `.cat`/`.dat` | **Y** (catalog tool) | **Y** (read in place without extracting; writes new catalogs) | **Y** (pack/unpack utilities) | - | **Y** (wraps the official tool) | **Y**: lazy indexed reads (`openLazyCatalogSet`), background install-catalog cache, and `.cat`/`.dat` deploy |
 | Live diagnostics for MD and AI scripts | - | **Y** | - | P (cross-file diff checker, CLI) | - | **Y** |
 | Schema-aware completion and hover | - (XSD in a generic XML editor, S7) | **Y** (language server) | - | - | - | **Y** |
 | Expression/type checking against `scriptproperties` | - | **Y** | - | - | - | **Y** (scriptproperty chains, vanilla-precedent lint) |
@@ -54,7 +54,7 @@ Value = benefit to a working modder (High / Medium / Low). Cost = rough effort t
 
 | # | Capability | What the other tool does (source) | What the Forge has | Gap | Value | Cost | Status |
 |---|---|---|---|---|---|---|---|
-| 1 | Use the game's own catalogs without unpacking | X4CodeSense reads `.cat`/`.dat` in place and can write catalogs (S3); the Egosoft catalog tool and X4 Customizer pack and unpack (S1, S4) | A catalog reader and writer for schema extraction and deploy; reference checks used an unpacked corpus only | A modder with no unpacked copy got a partial validator | High | Medium | Closed in v1 (#154): install-catalog cache, setting, background build. Lazy reads and diff/subst layers open |
+| 1 | Use the game's own catalogs without unpacking | X4CodeSense reads `.cat`/`.dat` in place and can write catalogs (S3); the Egosoft catalog tool and X4 Customizer pack and unpack (S1, S4) | Lazy indexed reader (`openLazyCatalogSet`), `.pck` decompression, opt-in versioned/substitution layer inspection, install-catalog cache, and catalog writer | Vanilla cache isolates `subst_` layers by default; opt-in layer flags handle mods/versions | High | Medium | Closed (#154): lazy indexed reader, explicit layer support, and background install-catalog cache shipped |
 | 2 | Run checks in CI from a repository | X4CodeSense ships a command-line checker for CI (S3); the Claude toolkit ships a validator CLI (S5) | `x4validate` CLI with text, JSON, SARIF and GitHub formats, named-file mode, composite Action, guide and sample workflow | Not published as a standalone npm release package | High | Low | Closed (#155): hardened Action runner + hosted CI proof shipped |
 | 3 | Version migration advice (older X4 to 9.0) | The Claude toolkit carries a 7.x to 9.0 migration map and an XSD-based check (S5) | Versioned cited rules (`migrationLint.ts`), deterministic repair preview & refusal (`migrationAdvisor.ts`), target XSD/`<diff>`/`scriptproperties` audit via `npm run migrate:mod` | Multi-version comparison GUI lab tracked separately (#13) | Medium-high | Medium | Closed in v1 (#157 gap #3): CLI migration report & safe mechanical repair preview shipped |
 | 4 | Galaxy and highway authoring or checking | Community sector, universe and region generators listed by the Egosoft wiki (S1) | Read-only galaxy map; diff-aware cluster, sector, zone, jump-gate, and highway topology check (#90, #157 gap #5); sector editor integration planned (#43) | No guided authoring UI of sectors, zones and highways; topology validation shipped | Medium | High (authoring) / Low (more checks) | Partial: topology check complete (#90, #157 gap #5); guided editor open (#43) |
@@ -66,7 +66,7 @@ Value = benefit to a working modder (High / Medium / Low). Cost = rough effort t
 
 ## Top five gaps to close (proposed)
 
-1. **Catalogs in place:** finish lazy reads and interpret subst and diff layers once their precedence is confirmed from a primary source (#154, partly closed).
+1. **Catalogs in place:** closed (#154) with `openLazyCatalogSet` (lazy zero-extraction reads + `.pck` decode), explicit `--game-version` / `--include-subst` layer inspection (`ext_NN_diff_vNNN`, `ext_vNNN`, `subst_NN`, `subst_vNNN`), and the background install-catalog cache (vanilla reference corpus keeps `subst_` isolated off by default).
 2. **CI checker distribution:** publish an npm package or a pinned release asset (#155 composite Action and hosted CI proof closed).
 3. **Version migration advisor:** closed in v1 on #157 (`npm run migrate:mod` with cited breaking rules, `<diff>`/XSD/`scriptproperties` breakages, deterministic repair preview/apply, and non-mechanical refusals); multi-version profile comparison UI remains on `#13`.
 4. **Rebalance recipes:** closed on #157 (named `.recipe.json` metadata, 4 built-in presets in Studio, and `npm run recipe:run` simulation-first CLI with ownership stamping and vanished-target pruning).
