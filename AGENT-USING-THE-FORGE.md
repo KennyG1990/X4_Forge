@@ -353,6 +353,20 @@ npm run validate:mod -- "<worktree or mod folder>" --read-only --run-gates --for
 Pass `--gates-parallel <1-8>` (or `--python <exe>`) if overriding `forge.checks.json`'s `maxParallelChecks`. `--receipt-out`
 must point outside the validated folder, and `--read-only` cannot be combined with `--fix`.
 
+### Manifest-driven release command
+
+Define `forge.release.json` (`version: 1`, `releaseVersion`, `notesFile`, optional `contentVersion`, `strip` globs,
+`stripBlocks`, `runGates`, and `targets`) at the mod root and run:
+
+```
+npm run release:mod -- "<mod folder>" --dry-run --json [--receipt-out "<outside-file>.json"]
+npm run release:mod -- "<mod folder>" --out-dir "<outside-dir>" --receipt-out "<outside-file>.json"
+```
+
+The command reads the source tree read-only, strips declared dev/test files and inline blocks in memory, stamps
+`content.xml`, validates the candidate + isolated `forge.checks.json` gates, builds and reopen-verifies the `<modId>/`
+ZIP, refuses any planted secret before writing to disk, stops on the first failure, and prints a SHA-256 bound receipt.
+
 ---
 
 ## 7. The discipline that matters most

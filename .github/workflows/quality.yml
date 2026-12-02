@@ -98,6 +98,9 @@ jobs:
       - name: Prove read-only worktree validation, isolated parallel gates, and SHA-bound receipt
         run: npm run test:readonly-worktree-validate
 
+      - name: Prove manifest-driven release pipeline, secret scan, and receipt
+        run: npm run test:release-command
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 
