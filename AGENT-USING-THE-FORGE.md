@@ -377,6 +377,22 @@ npm run save:witness -- "<save.xml.gz>" --query stations --owner-band ally --buy
 npm run save:witness -- "<save.xml.gz>" --query ships --has-pilot false --min-crew 1 [--unpacked "<X4 unpacked>"] --json
 ```
 
+### Register a new module & registry preflight
+
+Declare project registries and update hooks in root `forge.registries.json` (`version: 1`, `rules` matching globs such
+as `ui/addons/**/*.lua` with `projectChecks` and `registries[].hook` scripts) and run:
+
+```
+npm run module:scaffold -- "<mod folder>" --preflight [--module ui/addons/my_mod/new_panel.lua] [--json]
+npm run module:scaffold -- "<mod folder>" --add ui/addons/my_mod/new_panel.lua --run-gates [--dry-run] [--json]
+npm run module:scaffold -- "<mod folder>" --register ui/addons/my_mod/existing_panel.lua --run-gates [--json]
+```
+
+Read-only `--preflight` names every required registry (`content.xml`, `ui.xml`, `forge.checks.json`, and project
+registry files) plus any missing hook before long project gates run. `--add` / `--register` execute file edits and
+Python registry hooks inside an isolated staging directory, verify post-hook consistency and optional `--run-gates`,
+and leave `<mod folder>` unchanged on any preflight or hook failure.
+
 ---
 
 ## 7. The discipline that matters most

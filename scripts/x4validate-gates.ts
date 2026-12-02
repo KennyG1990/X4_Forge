@@ -180,7 +180,7 @@ function readCheckedSetupFile(realSourceRoot: string, relative: string): Capture
   };
 }
 
-function resolveCliPythonExecutable(explicit?: string): string | undefined {
+export function resolveCliPythonExecutable(explicit?: string): string | undefined {
   const candidates = explicit?.trim()
     ? [explicit.trim()]
     : process.env.X4_FORGE_PYTHON?.trim()
