@@ -27,6 +27,8 @@ import { escapeXPathLiteral } from '../lib/xpathSynth';
 import ObjectIndexPicker from './ObjectIndexPicker';
 import XPathInput from './XPathInput';
 import BulkTransformPanel, { type BulkWorkspaceBinding, type GuidedHullTarget } from './BulkTransformPanel';
+import BalanceTablePanel from './BalanceTablePanel';
+import type { BalanceTableDomain } from '../lib/balanceTableEditor';
 import { openNativeTextDiff, openOrMaterializeInNativeEditor } from '../lib/nativeEditor';
 import { toast } from '../lib/uiDialogs';
 
@@ -34,7 +36,7 @@ interface XMLPatchSystemProps {
   workspace: ModWorkspace;
   setWorkspace: React.Dispatch<React.SetStateAction<ModWorkspace>>;
   readWorkspaceBinding: () => BulkWorkspaceBinding;
-  pendingPretarget?: { targetFile: string; selector?: string } | null;
+  pendingPretarget?: { targetFile: string; selector?: string; mode?: 'single' | 'bulk' | 'table'; domain?: BalanceTableDomain } | null;
   onConsumePretarget?: () => void;
   saveCheckpoint?: (customTarget?: ModWorkspace) => void;
   onServerWorkspaceApplied?: (workspace: ModWorkspace, metadata: { workspaceHash: string; snapshotHash: string; version: number }) => void;
@@ -213,12 +215,22 @@ export const BUILTIN_BOILERPLATES: BoilerplateSnippet[] = [
 // B13b2 mailbox: the pretarget event fires while the workbench is unmounted (the same
 // event switches the view); this module-scope listener lives from first import, so the
 // mount effect can consume what arrived before mount.
-let pendingPretarget: { targetFile: string; selector?: string } | null = null;
+let pendingPretarget: { targetFile: string; selector?: string; mode?: 'single' | 'bulk' | 'table'; domain?: BalanceTableDomain } | null = null;
 if (typeof window !== 'undefined') {
   window.addEventListener('xmlpatch-pretarget', (ev: Event) => {
-    const file = String((ev as CustomEvent).detail?.targetFile || '').trim();
-    const selector = String((ev as CustomEvent).detail?.selector || '').trim();
-    if (file) pendingPretarget = { targetFile: file, ...(selector ? { selector } : {}) };
+    const detail = (ev as CustomEvent<{ targetFile?: unknown; selector?: unknown; mode?: unknown; domain?: unknown }>).detail;
+    const file = String(detail?.targetFile || '').trim();
+    const selector = String(detail?.selector || '').trim();
+    const mode = detail?.mode === 'table' || detail?.mode === 'bulk' || detail?.mode === 'single' ? detail.mode : undefined;
+    const domain = detail?.domain === 'wares' || detail?.domain === 'jobs' || detail?.domain === 'macros' ? detail.domain : undefined;
+    if (file || mode === 'table') {
+      pendingPretarget = {
+        targetFile: file || 'libraries/wares.xml',
+        ...(selector ? { selector } : {}),
+        ...(mode ? { mode } : {}),
+        ...(domain ? { domain } : {}),
+      };
+    }
   });
 }
 
@@ -261,7 +273,8 @@ export default function XMLPatchSystem({
   const [effectiveSources, setEffectiveSources] = useState<Array<{ source: string; mode: string }>>([]);
   const [rightPanelTab, setRightPanelTab] = useState<'patch' | 'preview' | 'difftool'>('patch');
   const [pretargetSelector, setPretargetSelector] = useState<string>('');
-  const [authoringMode, setAuthoringMode] = useState<'single' | 'bulk' | GuidedHullTarget>('single');
+  const [authoringMode, setAuthoringMode] = useState<'single' | 'bulk' | 'table' | GuidedHullTarget>('single');
+  const [balanceTableDomain, setBalanceTableDomain] = useState<BalanceTableDomain>('wares');
   const [compactPane, setCompactPane] = useState<'tree' | 'blocks' | 'preview'>('blocks');
 
   // T4.2 Inc 2 — Diff→Patch merge view: the user edits a copy of the vanilla
@@ -389,11 +402,16 @@ export default function XMLPatchSystem({
   onConsumePretargetRef.current = onConsumePretarget;
 
   useEffect(() => {
-    if (!pendingPretargetProp?.targetFile) return;
+    if (!pendingPretargetProp?.targetFile && pendingPretargetProp?.mode !== 'table') return;
     pendingPretarget = null; // consumed — never replays on a later mount
-    setTargetFile(pendingPretargetProp.targetFile);
+    if (pendingPretargetProp.targetFile) setTargetFile(pendingPretargetProp.targetFile);
     setPretargetSelector(pendingPretargetProp.selector || '');
-    setRightPanelTab(pendingPretargetProp.selector ? 'patch' : 'difftool');
+    if (pendingPretargetProp.mode === 'table') {
+      if (pendingPretargetProp.domain) setBalanceTableDomain(pendingPretargetProp.domain);
+      setAuthoringMode('table');
+    } else {
+      setRightPanelTab(pendingPretargetProp.selector ? 'patch' : 'difftool');
+    }
     onConsumePretargetRef.current?.();
   }, [pendingPretargetProp]);
 
@@ -402,18 +420,30 @@ export default function XMLPatchSystem({
   // the view, and we mount after) — the module-scope mailbox below catches it; this
   // effect consumes the mailbox on mount and handles the already-mounted case live.
   useEffect(() => {
-    const apply = (target: { targetFile: string; selector?: string }) => {
-      if (!target.targetFile) return;
+    const apply = (target: { targetFile: string; selector?: string; mode?: 'single' | 'bulk' | 'table'; domain?: BalanceTableDomain }) => {
+      if (!target.targetFile && target.mode !== 'table') return;
       pendingPretarget = null; // consumed — never replays on a later mount
-      setTargetFile(target.targetFile);
+      if (target.targetFile) setTargetFile(target.targetFile);
       setPretargetSelector(target.selector || '');
-      setRightPanelTab(target.selector ? 'patch' : 'difftool');
+      if (target.mode === 'table') {
+        if (target.domain) setBalanceTableDomain(target.domain);
+        setAuthoringMode('table');
+      } else {
+        setRightPanelTab(target.selector ? 'patch' : 'difftool');
+      }
     };
     if (pendingPretarget) apply(pendingPretarget);
-    const handlePretarget = (ev: Event) => apply({
-      targetFile: String((ev as CustomEvent).detail?.targetFile || '').trim(),
-      selector: String((ev as CustomEvent).detail?.selector || '').trim() || undefined,
-    });
+    const handlePretarget = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ targetFile?: unknown; selector?: unknown; mode?: unknown; domain?: unknown }>).detail;
+      const mode = detail?.mode === 'table' || detail?.mode === 'bulk' || detail?.mode === 'single' ? detail.mode : undefined;
+      const domain = detail?.domain === 'wares' || detail?.domain === 'jobs' || detail?.domain === 'macros' ? detail.domain : undefined;
+      apply({
+        targetFile: String(detail?.targetFile || '').trim() || (mode === 'table' ? 'libraries/wares.xml' : ''),
+        selector: String(detail?.selector || '').trim() || undefined,
+        ...(mode ? { mode } : {}),
+        ...(domain ? { domain } : {}),
+      });
+    };
     window.addEventListener('xmlpatch-pretarget', handlePretarget);
     return () => window.removeEventListener('xmlpatch-pretarget', handlePretarget);
   }, []);
@@ -1022,6 +1052,7 @@ export default function XMLPatchSystem({
           <span className="font-semibold text-[#eef2f7] truncate">XML Diff Workbench</span>
           <div className="ml-2 flex rounded border border-[#262c36] bg-[#090b0f] p-0.5 shrink-0">
             <button onClick={() => setAuthoringMode('single')} className={`rounded px-2.5 py-1 text-[11px] font-medium cursor-pointer ${authoringMode === 'single' ? 'bg-emerald-500/20 text-emerald-200 font-semibold' : 'text-[#a0aab8] hover:text-white'}`}>Single patch</button>
+            <button onClick={() => setAuthoringMode('table')} data-testid="xmlpatch-mode-table" className={`rounded px-2.5 py-1 text-[11px] font-medium cursor-pointer ${authoringMode === 'table' ? 'bg-amber-500/20 text-amber-200 font-semibold' : 'text-[#a0aab8] hover:text-white'}`}>Balance table</button>
             <button onClick={() => setAuthoringMode('bulk')} className={`rounded px-2.5 py-1 text-[11px] font-medium cursor-pointer ${authoringMode === 'bulk' ? 'bg-blue-500/20 text-blue-200 font-semibold' : 'text-[#a0aab8] hover:text-white'}`}>Bulk transform</button>
           </div>
         </div>
@@ -1081,7 +1112,20 @@ export default function XMLPatchSystem({
         </div>
       )}
 
-      {authoringMode !== 'single' ? (
+      {authoringMode === 'table' ? (
+        <BalanceTablePanel
+          workspace={workspace}
+          setWorkspace={setWorkspace}
+          readWorkspaceBinding={readWorkspaceBinding}
+          saveCheckpoint={saveCheckpoint}
+          initialDomain={balanceTableDomain}
+          onInspectSinglePatch={file => {
+            setTargetFile(file);
+            setRightPanelTab('patch');
+            setAuthoringMode('single');
+          }}
+        />
+      ) : authoringMode !== 'single' ? (
         <BulkTransformPanel key={authoringMode === 'bulk' ? 'bulk' : 'hull'} workspace={workspace} setWorkspace={setWorkspace}
           readWorkspaceBinding={readWorkspaceBinding} saveCheckpoint={saveCheckpoint} onServerWorkspaceApplied={onServerWorkspaceApplied}
           guidedHull={authoringMode === 'bulk' ? undefined : authoringMode} />

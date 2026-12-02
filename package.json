@@ -74,6 +74,7 @@
     "test:readonly-worktree-validate": "tsx scripts/readonly-worktree-validate.selftest.ts",
     "test:release-command": "tsx scripts/release-command.selftest.ts",
     "test:module-scaffold": "tsx scripts/module-scaffold.selftest.ts",
+    "test:balance-table": "tsx scripts/balance-table.selftest.ts",
     "test:save-witness": "tsx scripts/save-witness.selftest.ts",
     "test:project-validation-overlay": "tsx scripts/project-validation-overlay.selftest.ts",
     "test:disk-authority": "tsx src/lib/workspaceSourceSync.selftest.ts",

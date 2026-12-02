@@ -420,7 +420,12 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
   }, [loadSchemaLibrary]);
 
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>('blueprint');
-  const [pendingXmlPatchPretarget, setPendingXmlPatchPretarget] = useState<{ targetFile: string; selector?: string } | null>(null);
+  const [pendingXmlPatchPretarget, setPendingXmlPatchPretarget] = useState<{
+    targetFile: string;
+    selector?: string;
+    mode?: 'single' | 'bulk' | 'table';
+    domain?: 'wares' | 'jobs' | 'macros';
+  } | null>(null);
   const clearPendingXmlPatchPretarget = React.useCallback(() => setPendingXmlPatchPretarget(null), []);
   const [projectTabRequest, setProjectTabRequest] = useState<{ tab: 'overview' | 'xml-references' | 'release'; nonce: number }>({
     tab: 'overview',
@@ -1384,11 +1389,23 @@ export default function App({ bootstrapWorkspace }: { bootstrapWorkspace?: Works
   // view; XMLPatchSystem (same event or lazy-mount prop) sets the target file + difftool tab.
   useEffect(() => {
     const handlePretarget = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ targetFile?: unknown; selector?: unknown }>).detail;
+      const detail = (ev as CustomEvent<{
+        targetFile?: unknown;
+        selector?: unknown;
+        mode?: unknown;
+        domain?: unknown;
+      }>).detail;
       const targetFile = String(detail?.targetFile || '').trim();
       const selector = String(detail?.selector || '').trim();
-      if (targetFile) {
-        setPendingXmlPatchPretarget({ targetFile, ...(selector ? { selector } : {}) });
+      const mode = detail?.mode === 'table' || detail?.mode === 'bulk' || detail?.mode === 'single' ? detail.mode : undefined;
+      const domain = detail?.domain === 'wares' || detail?.domain === 'jobs' || detail?.domain === 'macros' ? detail.domain : undefined;
+      if (targetFile || mode === 'table') {
+        setPendingXmlPatchPretarget({
+          targetFile: targetFile || 'libraries/wares.xml',
+          ...(selector ? { selector } : {}),
+          ...(mode ? { mode } : {}),
+          ...(domain ? { domain } : {}),
+        });
       }
       setWorkspaceView('xmlpatch');
       setActiveSidebarTab('config');

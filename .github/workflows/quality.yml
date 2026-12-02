@@ -107,6 +107,9 @@ jobs:
       - name: Prove module scaffold, registry hooks, and preflight
         run: npm run test:module-scaffold
 
+      - name: Prove balance table editor, diff patch equivalence, and stale/scope guards
+        run: npm run test:balance-table
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 
