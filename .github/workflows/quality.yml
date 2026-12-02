@@ -116,6 +116,9 @@ jobs:
       - name: Prove diff-aware galaxy cluster, sector, zone, gate, and highway topology check
         run: npm run test:highway-endpoints
 
+      - name: Prove X4 version migration advisor, repair preview, and refusal guards
+        run: npm run test:migration-advisor
+
       - name: Lint
         run: npm run lint -- --max-warnings 600
 
